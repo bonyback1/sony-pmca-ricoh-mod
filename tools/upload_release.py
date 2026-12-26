@@ -15,27 +15,21 @@ import argparse
 REPO = "bonyback1/sony-pmca-ricoh-mod"
 API_URL = f"https://api.github.com/repos/{REPO}/releases"
 
-DEFAULT_BODY = """### Sony PMCA Ricoh Camera Mod v2.3.0 (B3.3) Released
+DEFAULT_BODY = """### Sony PMCA Ricoh Camera Mod v2.3.1 (B3.3.1) Released
 
-This release delivers **Linear-Light Color Calibration** (with `GR3-HiBW Plady.cube` decomposition and corrected Sony CC polarity), **Smali Hook & Menu Deadlock Hardening**, **JAR-Spec Compliant Signing**, and **Expanded Adversarial / Stress CI Verification** (**29/29 5-Tier checks PASS**)!
+**Recommended hotfix release** for all users on v2.3.0! Fixes a critical `MenuData.xml` regex truncation bug that could remove `Page2` and `ExposureMode` (P/A/S/M Mode Dial) items, adds strict XML structural verification to both the build pipeline and Tier 5 testbench, and refines the Leica Steve McCurry Kodachrome white balance shift.
 
-#### Key Highlights & Features
-- **Linear-Light ISP Simulator & Recalibrated Film Profiles**:
-  - Updated `tools/color_bench/core/isp_simulator.py` to the physical linear-light pipeline (`srgb_to_linear` -> pre-ISP WB shift -> linear 3x3 matrix -> `linear_to_srgb` -> 1024-point `ExtendedGammaTable`) and corrected Sony CC polarity (`CC > 0` = Magenta, `CC < 0` = Green).
-  - Recalibrated **Positive Film** (`[960, 168, -104, -14, 1026, 12, 0, 164, 860]`, `LB=0, CC=0`), **Negative Film** (`[967, -111, 168, 116, 700, 208, 0, 243, 781]`, `LB=0, CC=0`), **High Contrast B&W** (decomposed directly from `GR3-HiBW Plady.cube`, `[383, 213, 428]` per row), and **Leica Steve McCurry Kodachrome** (`[1166, -97, -45, -27, 1079, -28, -65, -55, 1144]`, `LB=2, CC=-1`).
-  - Regenerated DPReview GR III reference data and all 5 color benchmark PNG reports.
-- **Smali Hook Hardening & Faithful Before/After Compare**:
-  - Added `RicohHook.invalidateApplyCache()`, `isFilterAvailable(String, boolean)`, and `isSceneFactorUnavailable(String, boolean)` for clean controller delegation (preserving native behavior when Ricoh presets are inactive).
-  - Updated Hold-to-Compare (`DELETE 0x253` on A6300/A6000; `CUSTOM2 0x26f` on A6500/A7II) to temporarily restore backed-up Creative Style, Tone, DRO, and HDR without clearing backup flags, and delegate back to `super` when Ricoh presets are inactive.
-  - Added fast-path WB drift guard verifying live `LB`/`CC` shift values against expected preset shifts when WB is changed inside the app menu.
-- **Strict Patch Pipeline, Signing & Deployment Hardening**:
-  - Fixed zombie `MenuState` deadlock in `PictureEffectPlusOptionMenuLayout.pushedMenuKey()` via `closeMenuLayout(null)`, made `resetHook()` injection register-agnostic, added register collision checks in `KeyConverter.smali`, respected `AppRoot$FINISH_TYPE` with guarded `onDestroy()`, and enabled strict `record_patch_status` checks across all Smali targets in `tools/patch_apk.py`.
-  - Updated `tools/sign_apk.py` to wrap `MANIFEST.MF` / `CERT.SF` header lines to <= 72 UTF-8 bytes per JAR specification, skip directory entries, and persist generated signing keys at `tools/debug.pem` for upgrade-compatible signatures.
-  - Hardened `tools/update_menu_data.py` with fail-fast errors and `ET.fromstring()` XML well-formedness validation.
-  - Hardened `scripts/install.sh` with dynamic relay port fallback (`15555` -> ephemeral port), clean `adb disconnect` and temp file cleanup, and resilient `install` error handling.
-- **CI & Automated Testbench Hardening**:
-  - Upgraded `.github/workflows/ci.yml` to run Tier 1-3 tests, synthetic fixtures, adversarial challenge (18/18 rejected), and Tier 3/4 stress tests (4,096 regex permutations + real crypto verification).
-  - Verified end-to-end against official A6300 and A6000 `PictureEffect+` base APKs (**29/29 5-Tier checks PASS**).
+#### Key Fixes & Refinements
+- **Critical Fix — `MenuData.xml` Mode Dial (`Page2` / `ExposureMode`) Truncation**:
+  - Fixed a regex bug in `tools/update_menu_data.py` when removing the permanently disabled self-closing `<Layer1 ItemId="ApplicationSettings" ... />` item: switched to non-greedy matching with a negative lookbehind `(?<!/)>` so a self-closing tag can never consume subsequent XML nodes up to the next `</Layer1>`.
+  - Added structural XML integrity validation in `tools/update_menu_data.py` ensuring `Page1`, `Page2`, `ExitApplication`, `ApplicationTop`, `ExposureMode`, `setPictureStorageFormat`, `drivemode`, and `WhiteBalance` remain intact and `ApplicationSettings` is removed.
+  - Added matching structural assertions to Tier 5 `check_menudata_entries` in `tools/testbench/test_patched_apk.py`, verifying `Page1`-`Page5`, `ExposureMode` (`ProgramAuto`, `Aperture`, `Shutter`, `Manual`), and `RAW & JPEG` / `RAW` entries (**29/29 checks PASS**).
+- **Leica Steve McCurry Kodachrome (`watercolor`) WB Shift Refinement**:
+  - Refined pre-ISP WB shift from `LB=+2, CC=-1` to **`LB=+1, CC=0`** across `RicohHook.smali`, `generate_ricoh_hook.py`, `isp_simulator.py`, and DPReview reference data for a cleaner, natural warm amber balance without green shift.
+- **Inherited from v2.3.0**:
+  - Linear-light ISP simulator calibration (`GR3-HiBW Plady.cube` decomposition and corrected Sony CC polarity).
+  - Smali hook & menu deadlock hardening (`closeMenuLayout(null)`), JAR-spec compliant V1 signing (<= 72-byte wrapped headers), and persistent `tools/debug.pem` key.
+  - Full 5-tier automated verification + adversarial/stress CI suite.
 
 #### Attachments
 - `PictureEffectPlus_Ricoh.apk`: Production signed release APK (Pure V1 JAR signature + 4-byte ZipAlign).
@@ -47,7 +41,7 @@ This release delivers **Linear-Light Color Calibration** (with `GR3-HiBW Plady.c
 ```
 """
 
-def publish_release(token, tag="v2.3.0", apk_path="PictureEffectPlus_Ricoh.apk", title=None, body=None):
+def publish_release(token, tag="v2.3.1", apk_path="PictureEffectPlus_Ricoh.apk", title=None, body=None):
     if not os.path.exists(apk_path):
         raise FileNotFoundError(f"APK not found: {apk_path}")
 
@@ -57,7 +51,7 @@ def publish_release(token, tag="v2.3.0", apk_path="PictureEffectPlus_Ricoh.apk",
         "User-Agent": "Sony-PMCA-Publisher"
     }
 
-    title = title or f"{tag} (B3.3) - Linear-Light Color Calibration, Hook/Menu Hardening & Stress-Tested CI"
+    title = title or f"{tag} (B3.3.1) - Hotfix: MenuData Mode Dial Integrity & Kodachrome WB Refinement"
     body = body or DEFAULT_BODY
 
     # 1. Check if release already exists for this tag
@@ -123,7 +117,7 @@ def publish_release(token, tag="v2.3.0", apk_path="PictureEffectPlus_Ricoh.apk",
 def main():
     parser = argparse.ArgumentParser(description="Publish Release to GitHub")
     parser.add_argument('-t', '--token', default=os.environ.get('GITHUB_TOKEN'), help="GitHub Personal Access Token")
-    parser.add_argument('--tag', default="v2.3.0", help="Release tag (default: v2.3.0)")
+    parser.add_argument('--tag', default="v2.3.1", help="Release tag (default: v2.3.1)")
     parser.add_argument('--apk', default="PictureEffectPlus_Ricoh.apk", help="Path to APK binary")
     args = parser.parse_args()
 

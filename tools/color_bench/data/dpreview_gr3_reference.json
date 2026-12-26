@@ -864,8 +864,8 @@
     "watercolor": {
       "display_name": "Leica Steve McCurry Kodachrome (麦凯瑞 Kodachrome)",
       "wb_shift": {
-        "lb": 2,
-        "cc": -1
+        "lb": 1,
+        "cc": 0
       },
       "baked_ev": 0.0,
       "ground_truth_srgb": [

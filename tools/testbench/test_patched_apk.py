@@ -302,6 +302,7 @@ def check_app_root_cleanup(smali_root: str) -> CheckResult:
 
 
 def check_menudata_entries(work_dir: str) -> CheckResult:
+    import xml.etree.ElementTree as ET
     start_time = time.time()
     violations = []
     menu_path = os.path.join(work_dir, "assets", "MenuData.xml")
@@ -325,9 +326,42 @@ def check_menudata_entries(work_dir: str) -> CheckResult:
     if 'ItemId="ApplicationSettings"' in content:
         violations.append("MenuData.xml still contains permanently disabled ApplicationSettings Layer1 item!")
 
+    # Structural XML integrity guard: ensure all Global pages, ExposureMode (P/A/S/M), and RAW quality items survived
+    try:
+        root = ET.fromstring(content)
+        globals_list = root.findall("Global")
+        global_ids = [g.attrib.get("ItemId") for g in globals_list]
+        expected_pages = ["Page1", "Page2", "Page3", "Page4", "Page5"]
+        if global_ids != expected_pages:
+            violations.append(f"Global pages mismatch: expected {expected_pages}, found {global_ids}")
+
+        page2 = next((g for g in globals_list if g.attrib.get("ItemId") == "Page2"), None)
+        if page2 is None:
+            violations.append("Page2 Global node missing from MenuData.xml (breaks Mode Dial & page structure)")
+        else:
+            exp_mode = next((l1 for l1 in page2.findall("Layer1") if l1.attrib.get("ItemId") == "ExposureMode"), None)
+            if exp_mode is None:
+                violations.append("Layer1 ItemId='ExposureMode' missing under Page2 (breaks Mode Dial P/A/S/M)")
+            else:
+                exp_l2_ids = {l2.attrib.get("ItemId") for l2 in exp_mode.findall("Layer2")}
+                for req_mode in ("ExposureMode_ProgramAuto", "ExposureMode_Aperture", "ExposureMode_Shutter", "ExposureMode_Manual"):
+                    if req_mode not in exp_l2_ids:
+                        violations.append(f"ExposureMode missing Layer2 '{req_mode}' (breaks Mode Dial)")
+
+        fmt_node = next((l1 for l1 in root.findall(".//Layer1") if l1.attrib.get("ItemId") == "setPictureStorageFormat"), None)
+        if fmt_node is None:
+            violations.append("Layer1 ItemId='setPictureStorageFormat' missing from MenuData.xml")
+        else:
+            fmt_l2_ids = {l2.attrib.get("ItemId") for l2 in fmt_node.findall("Layer2")}
+            for req_fmt in ("setPictureStorageFormat_rawjpeg", "setPictureStorageFormat_raw"):
+                if req_fmt not in fmt_l2_ids:
+                    violations.append(f"setPictureStorageFormat missing Layer2 '{req_fmt}'")
+    except ET.ParseError as e:
+        violations.append(f"MenuData.xml failed XML parse: {e}")
+
     dur = time.time() - start_time
     passed = len(violations) == 0
-    msg = "MenuData.xml strictly pruned to 5 Ricoh presets" if passed else f"{len(violations)} menu entries violations found"
+    msg = "MenuData.xml strictly pruned to 5 Ricoh presets; Page1-5, ExposureMode (P/A/S/M) & RAW intact" if passed else f"{len(violations)} menu entries violations found"
     return CheckResult("MenuData.xml Presets Audit", passed, dur, msg, violations)
 
 

@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.1] - 2026-12-26 (B3.3.1)
+
+### Fixed & Refined (MenuData.xml Self-Closing Tag Truncation Hotfix & Kodachrome WB Refinement)
+- **Critical Fix — `MenuData.xml` Mode Dial (`Page2` / `ExposureMode`) Truncation**:
+  - Fixed a regex bug in `tools/update_menu_data.py` when removing the permanently disabled self-closing `<Layer1 ItemId="ApplicationSettings" ... />` item: updated the pattern to use non-greedy matching and a negative lookbehind `(?<!/)>` so a self-closing tag can never consume subsequent XML nodes up to the next `</Layer1>`.
+  - Added structural XML integrity validation in `tools/update_menu_data.py` verifying `Page1`, `Page2`, `ExitApplication`, `ApplicationTop`, `ExposureMode`, `setPictureStorageFormat`, `drivemode`, and `WhiteBalance` remain intact and `ApplicationSettings` is removed.
+  - Added matching structural assertions to Tier 5 `check_menudata_entries` in `tools/testbench/test_patched_apk.py`, verifying `Page1`–`Page5`, `ExposureMode` (`ProgramAuto`, `Aperture`, `Shutter`, `Manual`), and `RAW & JPEG` / `RAW` entries (**29/29 checks PASS**).
+- **Leica Steve McCurry Kodachrome (`watercolor`) WB Shift Refinement**:
+  - Refined pre-ISP WB shift from `LB=+2, CC=-1` to **`LB=+1, CC=0`** across `src/smali/RicohHook.smali`, `tools/generate_ricoh_hook.py`, `tools/color_bench/core/isp_simulator.py`, and `tools/color_bench/data/dpreview_gr3_reference.json` for a cleaner, natural warm amber balance without green shift.
+
 ## [2.3.0] - 2026-12-26 (B3.3)
 
 ### Added & Enhanced (Linear-Light Color Calibration, Hook/Menu Hardening, JAR Spec Signing & CI Stress Tests)

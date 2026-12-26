@@ -125,15 +125,28 @@ def update_menu_data(menu_file):
         raise RuntimeError("MenuData.xml update failed: setPictureStorageFormat Layer1 not found")
 
     # 4. Remove dead ApplicationSettings Layer1 from Page1 (permanently greyed out by AppSettingController for all 5 preset IDs)
-    pat_app_settings = r'\s*<Layer1\b[^>]*ItemId="ApplicationSettings"[^>]*(?:/>|>[\s\S]*?</Layer1>)'
+    # Use non-greedy attribute matching and (?<!/)> so a self-closing '/>' can never enter the '>...</Layer1>' branch
+    pat_app_settings = r'\s*<Layer1\b[^>]*?ItemId="ApplicationSettings"[^>]*?(?:/>|(?<!/)>[\s\S]*?</Layer1>)'
     content, c_as = re.subn(pat_app_settings, '', content, count=1)
     if c_as > 0:
         print("Removed permanently disabled ApplicationSettings item from MenuData.xml Page1")
     else:
         print("Notice: ApplicationSettings item already absent from MenuData.xml")
 
-    # Validate XML well-formedness before writing
-    ET.fromstring(content)
+    # Validate XML well-formedness and structural integrity before writing
+    root = ET.fromstring(content)
+    global_ids = {g.attrib.get("ItemId") for g in root.findall("Global")}
+    for required_page in ("Page1", "Page2"):
+        if required_page not in global_ids:
+            raise RuntimeError(f"MenuData.xml integrity check failed: missing Global '{required_page}' (found {sorted(global_ids)})")
+
+    layer1_ids = {el.attrib.get("ItemId") for el in root.findall(".//Layer1")}
+    for required_l1 in ("ExitApplication", "ApplicationTop", "ExposureMode", "setPictureStorageFormat", "drivemode", "WhiteBalance"):
+        if required_l1 not in layer1_ids:
+            raise RuntimeError(f"MenuData.xml integrity check failed: missing critical Layer1 '{required_l1}'")
+
+    if "ApplicationSettings" in layer1_ids:
+        raise RuntimeError("MenuData.xml integrity check failed: ApplicationSettings was not removed")
 
     with open(menu_file, 'w', encoding='utf-8') as f:
         f.write(content)

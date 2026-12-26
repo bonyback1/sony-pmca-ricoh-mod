@@ -63,7 +63,7 @@ PRESETS_CONFIG = {
             [-65, -55, 1144]
         ], dtype=np.float64),
         'curve_gen': gen_curve_xpro,
-        'wb': {'lb': 2, 'cc': -1}
+        'wb': {'lb': 1, 'cc': 0}
     }
 }
 

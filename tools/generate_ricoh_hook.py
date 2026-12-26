@@ -556,7 +556,7 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
     invoke-virtual {{v0, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
     move-result v0
     if-eqz v0, :cond_zero
-    const/4 v0, 0x2
+    const/4 v0, 0x1
     return v0
 
     :cond_zero
@@ -587,7 +587,7 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
     invoke-virtual {{v0, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
     move-result v0
     if-eqz v0, :cond_zero
-    const/4 v0, -0x1
+    const/4 v0, 0x0
     return v0
 
     :cond_zero

@@ -4,7 +4,7 @@
   <img src="https://img.shields.io/badge/Platform-Sony%20PMCA%20%2F%20Android%204.1.2-blue?style=flat-square" alt="Platform">
   <img src="https://img.shields.io/badge/Hardware%20ISP-Zero%20Lag%20%2F%20Burst%20OK-brightgreen?style=flat-square" alt="Hardware ISP">
   <img src="https://img.shields.io/badge/License-Apache--2.0-green?style=flat-square" alt="License">
-  <img src="https://img.shields.io/badge/Version-v2.2.0--B3.2-orange?style=flat-square" alt="Version">
+  <img src="https://img.shields.io/badge/Version-v2.3.0--B3.3-orange?style=flat-square" alt="Version">
   <img src="https://img.shields.io/badge/Testbench-29%2F29%20PASS%20(5--Tier)-brightgreen?style=flat-square" alt="Testbench">
 </p>
 
@@ -23,7 +23,7 @@ Deeply transforms Sony's official "Picture Effect+" PlayMemories Camera App into
   - Fast-path HAL/DMA deduplication (`sAppliedPreset` / `sAppliedCameraHash`), `Locale` caching, `AppLog` trace silencing, and single-decode menu adapters eliminate redundant IPC/bitmap overhead.
 
 - 🔍 **Instant C2 / Delete Hold-to-Compare (Before/After)**:
-  - Press and hold the **C2 / Delete** button in either shooting view or the live preset menu to bypass Ricoh ISP registers in real time, revealing the original un-filtered scene with a floating indicator (`ORIGINAL (BEFORE)` in English, plus localized Chinese variants).
+  - Press and hold the **C2 / Delete** button (`A6300/A6000`: C2 shares `DELETE 0x253`; `A6500/A7II`: `CUSTOM2 0x26f`) in either shooting view or the live preset menu to bypass Ricoh ISP registers in real time, faithfully restoring your backed-up Creative Style, Tone, DRO, HDR, and WB shifts with a floating indicator (`ORIGINAL (BEFORE)` in English, plus localized Chinese variants). When Ricoh presets are inactive, shooting-mode key handlers delegate back to `super`.
   - Releasing the key, half-pressing the shutter (`pushedS1Key`), or pausing the layout immediately restores the active Ricoh film profile.
 
 - 🔄 **User Camera State Isolation & Faithful Restoration**:
@@ -73,7 +73,7 @@ Compatible with all Sony mirrorless and compact cameras supporting the PlayMemor
 | **Full-Frame Mirrorless** | A7, A7R, A7S, A7M2 (A7II), A7R2 (A7RII), A7S2 (A7SII) |
 | **Cyber-shot / Compacts** | RX100 M3 / M4 / M5, RX10 M2 / M3, RX1R II, HX90, etc. |
 
-> **Note**: Gen 3/4/5 Sony cameras (such as A7M3, A7C, A6400, A6700, etc.) no longer run PMCA/Android and are not supported.
+> **Note**: Build pipeline is verified end-to-end against official **A6300** and **A6000** `PictureEffect+` base APKs; other PMCA models may require firmware-specific Smali verification. Gen 3/4/5 Sony cameras (such as A7M3, A7C, A6400, A6700, etc.) no longer run PMCA/Android and are not supported.
 
 ---
 

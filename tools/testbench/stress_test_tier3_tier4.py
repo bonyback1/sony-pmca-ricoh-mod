@@ -135,8 +135,12 @@ def stress_test_regex_permutations() -> Dict[str, any]:
     Stress-tests the KeyConverter regex across register permutations v0-v15
     and diverse whitespace/formatting permutations.
     """
-    print("\n--- [Tier 3 Stress] Test 1.1: KeyConverter Regex Register Permutations ---")
-    pat = r'invoke-interface\s+\{(v\d+),\s*(v\d+)\},\s*Lcom/sony/imaging/app/fw/ICustomKeyMgr;->get\(I\)Lcom/sony/imaging/app/fw/ICustomKey;\s*move-result-object\s+(v\d+)'
+    print("\n--- [Tier 3 Stress] Test 1.1: Actual patch_apk.py KeyConverter Regex Permutations ---")
+    repo_root = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    from tools.patch_apk import KEY_CONVERTER_PATCH_REGEX
+    pat = KEY_CONVERTER_PATCH_REGEX
     
     total_permutations = 0
     matched_permutations = 0
@@ -153,11 +157,9 @@ def stress_test_regex_permutations() -> Dict[str, any]:
                 
                 snippet = f"    invoke-interface {{{v_mgr}, {v_code}}}, Lcom/sony/imaging/app/fw/ICustomKeyMgr;->get(I)Lcom/sony/imaging/app/fw/ICustomKey;\n    move-result-object {v_res}"
                 m = re.search(pat, snippet)
-                if m and m.group(1) == v_mgr and m.group(2) == v_code and m.group(3) == v_res:
+                if m and m.group(2) == v_mgr and m.group(3) == v_code and m.group(4) == v_res:
                     matched_permutations += 1
                 
-                # Check semantic hazard: if patch overwrites mgr_reg with 0xe8,
-                # what if mgr_reg == res_reg?
                 if mgr_idx == res_idx:
                     collision_risks += 1
 
@@ -489,98 +491,88 @@ def stress_test_cms_signed_attributes_injection() -> Dict[str, any]:
     
     results = []
     with tempfile.TemporaryDirectory() as tmpdir:
-        def build_apk_with_rsa(name: str, rsa_bytes: bytes) -> str:
+        openssl_bin = shutil.which("openssl")
+        import subprocess
+        sample_sf = b"Signature-Version: 1.0\r\nCreated-By: 1.0 (Test)\r\n\r\n"
+
+        def build_apk_with_rsa(name: str, rsa_bytes: bytes, sf_bytes: bytes = sample_sf) -> str:
             path = os.path.join(tmpdir, f"{name}.apk")
             with zipfile.ZipFile(path, "w") as z:
                 z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\n\r\n")
-                z.writestr("META-INF/CERT.SF", "Signature-Version: 1.0\r\n\r\n")
+                z.writestr("META-INF/CERT.SF", sf_bytes)
                 z.writestr("META-INF/CERT.RSA", rsa_bytes)
                 z.writestr("resources.arsc", b"DUMMY_ARSC")
             return path
 
-        # 1. Clean RFC 2315 RSA (no signed attributes)
-        clean_rsa = b"\x30\x82\x01\x00\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02\xa0" + b"\x00" * 100
-        apk_clean = build_apk_with_rsa("clean_rsa", clean_rsa)
-        res_clean = check_no_cms_signed_attributes(apk_clean)
-        results.append(("Pure RFC 2315 PKCS#7 (Clean)", res_clean.passed, True))
-        print(f"  Clean RFC 2315: passed={res_clean.passed} (expected=True)")
+        # 1. Forged garbage CERT.RSA MUST be rejected
+        apk_forged = build_apk_with_rsa("forged_rsa", b"THIS_IS_GARBAGE_NOT_A_SIGNATURE")
+        res_forged = check_no_cms_signed_attributes(apk_forged)
+        results.append(("Forged garbage CERT.RSA", not res_forged.passed, True))
+        print(f"  Forged garbage CERT.RSA: rejected={not res_forged.passed} (expected=True)")
 
         # 2. Injected OID 1.2.840.113549.1.9.52 (CMS Algorithm Protection)
-        cms_52_rsa = clean_rsa + b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x34" + b"extra_bytes"
+        clean_rsa_stub = b"\x30\x82\x01\x00\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02\xa0" + b"\x00" * 100
+        cms_52_rsa = clean_rsa_stub + b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x34" + b"extra_bytes"
         apk_52 = build_apk_with_rsa("cms_52", cms_52_rsa)
         res_52 = check_no_cms_signed_attributes(apk_52)
         results.append(("Injected OID 1.2.840.113549.1.9.52", not res_52.passed, True))
         print(f"  Injected OID .52: rejected={not res_52.passed} (expected=True)")
 
         # 3. Injected OID 1.2.840.113549.1.9.5 (signingTime)
-        cms_time_rsa = clean_rsa + b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x05" + b"extra_bytes"
+        cms_time_rsa = clean_rsa_stub + b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x05" + b"extra_bytes"
         apk_time = build_apk_with_rsa("cms_time", cms_time_rsa)
         res_time = check_no_cms_signed_attributes(apk_time)
         results.append(("Injected OID 1.2.840.113549.1.9.5 (signingTime)", not res_time.passed, True))
         print(f"  Injected signingTime: rejected={not res_time.passed} (expected=True)")
 
-        # 4. Injected standard CMS contentType + messageDigest WITHOUT signingTime or OID .52
-        # OID 1.2.840.113549.1.9.3 (contentType) = \x2a\x86\x48\x86\xf7\x0d\x01\x09\x03
-        # OID 1.2.840.113549.1.9.4 (messageDigest) = \x2a\x86\x48\x86\xf7\x0d\x01\x09\x04
-        cms_std_rsa = clean_rsa + b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x03" + b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x04"
+        # 4. Injected standard CMS contentType + messageDigest
+        cms_std_rsa = clean_rsa_stub + b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x03" + b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x04"
         apk_std = build_apk_with_rsa("cms_standard", cms_std_rsa)
         res_std = check_no_cms_signed_attributes(apk_std)
-        # CRITICAL TEST: If Tier 4 only checks for .52 and .5, it will FALSE PASS this!
         results.append(("Injected CMS contentType & messageDigest (No .52/.5)", not res_std.passed, True))
         print(f"  Injected CMS contentType/messageDigest: rejected={not res_std.passed} (expected=True)")
-        if res_std.passed:
-            print(f"    ⚠️ CRITICAL FINDING: FALSE PASS DETECTED! Tier 4 failed to reject CMS signed attributes (contentType/messageDigest)!")
 
-        # 5. Injected DER [0] IMPLICIT container (0xa0) with openssl asn1parse
-        # Let's generate a real PKCS7 DER structure with OpenSSL if openssl is present!
-        openssl_bin = shutil.which("openssl")
+        # 5. Real OpenSSL CMS + real OpenSSL RFC 2315 PKCS#7 (-noattr)
         if openssl_bin:
-            # We can create a self-signed cert and sign a file with cms (with signed attrs)
             key_pem = os.path.join(tmpdir, "testkey.pem")
             cert_pem = os.path.join(tmpdir, "testcert.pem")
             data_txt = os.path.join(tmpdir, "data.txt")
             with open(data_txt, "wb") as f:
-                f.write(b"SAMPLE_DATA_TO_SIGN\n")
-                
-            import subprocess
+                f.write(sample_sf)
             subprocess.run([
-                openssl_bin, "req", "-x509", "-newkey", "rsa:2048", "-keyout", key_pem,
+                openssl_bin, "req", "-x509", "-newkey", "rsa:2048", "-sha1", "-keyout", key_pem,
                 "-out", cert_pem, "-days", "365", "-nodes", "-subj", "/CN=TestSigner"
-            ], capture_output=True)
-            
-            # Sign with standard CMS (includes signed attributes by default!)
+            ], capture_output=True, check=True)
+
             cms_der = os.path.join(tmpdir, "signature_cms.der")
             subprocess.run([
                 openssl_bin, "cms", "-sign", "-in", data_txt, "-signer", cert_pem,
-                "-inkey", key_pem, "-outform", "DER", "-out", cms_der
-            ], capture_output=True)
-            
-            if os.path.exists(cms_der):
-                with open(cms_der, "rb") as f:
-                    real_cms_bytes = f.read()
-                apk_real_cms = build_apk_with_rsa("real_cms", real_cms_bytes)
-                res_real_cms = check_no_cms_signed_attributes(apk_real_cms)
-                results.append(("Real OpenSSL CMS DER Signature", not res_real_cms.passed, True))
-                print(f"  Real OpenSSL CMS DER Signature: rejected={not res_real_cms.passed} (expected=True)")
-                if not res_real_cms.passed:
-                    print(f"    OpenSSL CMS rejection violations: {res_real_cms.violations}")
-                else:
-                    print(f"    ⚠️ CRITICAL FINDING: Real OpenSSL CMS signature was FALSE PASSED!")
+                "-inkey", key_pem, "-outform", "DER", "-out", cms_der, "-binary"
+            ], capture_output=True, check=True)
+            with open(cms_der, "rb") as f:
+                real_cms_bytes = f.read()
+            apk_real_cms = build_apk_with_rsa("real_cms", real_cms_bytes)
+            res_real_cms = check_no_cms_signed_attributes(apk_real_cms)
+            results.append(("Real OpenSSL CMS DER Signature", not res_real_cms.passed, True))
+            print(f"  Real OpenSSL CMS DER Signature: rejected={not res_real_cms.passed} (expected=True)")
 
-            # Sign with pure RFC 2315 PKCS#7 (no signed attributes: -noattr)
             pkcs7_der = os.path.join(tmpdir, "signature_pkcs7_noattr.der")
             subprocess.run([
                 openssl_bin, "smime", "-sign", "-in", data_txt, "-signer", cert_pem,
-                "-inkey", key_pem, "-outform", "DER", "-out", pkcs7_der, "-noattr", "-binary"
-            ], capture_output=True)
-            
-            if os.path.exists(pkcs7_der):
-                with open(pkcs7_der, "rb") as f:
-                    real_p7_bytes = f.read()
-                apk_real_p7 = build_apk_with_rsa("real_p7_noattr", real_p7_bytes)
-                res_real_p7 = check_no_cms_signed_attributes(apk_real_p7)
-                results.append(("Real RFC 2315 PKCS#7 (-noattr)", res_real_p7.passed, True))
-                print(f"  Real RFC 2315 PKCS#7 (-noattr): passed={res_real_p7.passed} (expected=True)")
+                "-inkey", key_pem, "-outform", "DER", "-out", pkcs7_der, "-noattr", "-binary", "-md", "sha1"
+            ], capture_output=True, check=True)
+            with open(pkcs7_der, "rb") as f:
+                real_p7_bytes = f.read()
+            apk_real_p7 = build_apk_with_rsa("real_p7_noattr", real_p7_bytes)
+            res_real_p7 = check_no_cms_signed_attributes(apk_real_p7)
+            results.append(("Real RFC 2315 PKCS#7 (-noattr)", res_real_p7.passed, True))
+            print(f"  Real RFC 2315 PKCS#7 (-noattr): passed={res_real_p7.passed} (expected=True)")
+
+            # 6. Tampered CERT.SF against valid PKCS#7 signature MUST be rejected
+            apk_tampered = build_apk_with_rsa("tampered_content", real_p7_bytes, sf_bytes=b"TAMPERED_CONTENT\r\n")
+            res_tampered = check_no_cms_signed_attributes(apk_tampered)
+            results.append(("Valid CERT.RSA with tampered CERT.SF", not res_tampered.passed, True))
+            print(f"  Tampered CERT.SF vs valid CERT.RSA: rejected={not res_tampered.passed} (expected=True)")
 
     all_passed = all(actual == expected for _, actual, expected in results)
     return {

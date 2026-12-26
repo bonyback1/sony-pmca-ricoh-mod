@@ -16,7 +16,31 @@ import time
 import json
 import argparse
 import datetime
+import tempfile
+import shutil
+import subprocess
 from typing import List, Dict, Optional, Tuple
+
+# Relative paths of the 17 injected/patched Smali classes inside a built APK
+PATCHED_SMALI_RELPATHS = [
+    "com/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook.smali",
+    "com/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController.smali",
+    "com/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusDriveModeController.smali",
+    "com/sony/imaging/app/base/menu/BaseMenuService.smali",
+    "com/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout.smali",
+    "com/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusStableLayout.smali",
+    "com/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout$PictureEffectSpecialBaseMenuAdapter.smali",
+    "com/sony/imaging/app/pictureeffectplus/shooting/PictureEffectEEState.smali",
+    "com/sony/imaging/app/pictureeffectplus/shooting/PictureEffectPlusForceSettingState.smali",
+    "com/sony/imaging/app/pictureeffectplus/shooting/PictureEffectPlusExecutorCreator.smali",
+    "com/sony/imaging/app/pictureeffectplus/PictureEffectPlus.smali",
+    "com/sony/imaging/app/pictureeffectplus/AppLog.smali",
+    "com/sony/imaging/app/fw/AppRoot.smali",
+    "com/sony/imaging/app/pictureeffectplus/shooting/trigger/PictureEffectPlusS1OffEEStateKeyHandler.smali",
+    "com/sony/imaging/app/fw/KeyConverter.smali",
+    "com/sony/imaging/app/base/shooting/camera/PictureQualityController.smali",
+    "com/sony/imaging/app/base/shooting/camera/PictureEffectController.smali",
+]
 
 # Ensure tools/testbench directory is in sys.path
 TESTBENCH_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -108,40 +132,81 @@ def execute_testbench(
     results = []
     overall_start = time.time()
 
-    # Tier 1: Dalvik Bytecode Verifier
-    if 1 in active_tiers:
-        if verbose:
-            print(fmt.cyan("\n--- [Running Tier 1: Dalvik API 10 Static Bytecode Verifier] ---"))
-        t1_res = run_tier1_tests(smali_dir=smali_dir, apk_path=apk_path, verbose=verbose)
-        results.append(t1_res)
+    decompiled_dir = None
+    try:
+        # Decompile APK once when Tiers 1, 2, or 3 need real patched Smali bytecode from the APK
+        if apk_path and os.path.exists(apk_path) and any(t in active_tiers for t in (1, 2, 3)):
+            if shutil.which("apktool"):
+                decompiled_dir = tempfile.mkdtemp(prefix="pmca_tb_apk_")
+                res = subprocess.run(
+                    ["apktool", "d", "-r", "-f", os.path.abspath(apk_path), "-o", decompiled_dir],
+                    capture_output=True, text=True
+                )
+                if res.returncode != 0:
+                    shutil.rmtree(decompiled_dir, ignore_errors=True)
+                    decompiled_dir = None
 
-    # Tier 2: PMCA Symbol Auditor
-    if 2 in active_tiers:
-        if verbose:
-            print(fmt.cyan("\n--- [Running Tier 2: PMCA Framework Symbol Auditor] ---"))
-        t2_res = run_tier2_tests(smali_dir=smali_dir, verbose=verbose)
-        results.append(t2_res)
+        apk_smali_root = os.path.join(decompiled_dir, "smali") if decompiled_dir else None
 
-    # Tier 3: Input Ergonomics Simulator
-    if 3 in active_tiers:
-        if verbose:
-            print(fmt.cyan("\n--- [Running Tier 3: Input Ergonomics Simulator] ---"))
-        t3_res = run_tier3_tests(smali_dir=smali_dir, apk_path=apk_path, verbose=verbose)
-        results.append(t3_res)
+        # Tier 1: Dalvik Bytecode Verifier (audits all 17 patched/injected classes when APK is provided)
+        if 1 in active_tiers:
+            if verbose:
+                print(fmt.cyan("\n--- [Running Tier 1: Dalvik API 10 Static Bytecode Verifier] ---"))
+            patched_files = None
+            t1_smali_dir = smali_dir
+            if apk_smali_root and os.path.isdir(apk_smali_root):
+                candidate_files = [
+                    os.path.join(apk_smali_root, rel)
+                    for rel in PATCHED_SMALI_RELPATHS
+                    if os.path.exists(os.path.join(apk_smali_root, rel))
+                ]
+                if candidate_files:
+                    patched_files = candidate_files
+                    t1_smali_dir = apk_smali_root
+            t1_res = run_tier1_tests(
+                smali_dir=t1_smali_dir,
+                apk_path=apk_path,
+                verbose=verbose,
+                target_smali_files=patched_files,
+            )
+            results.append(t1_res)
 
-    # Tier 4: APK Packaging & Signing Validator
-    if 4 in active_tiers:
-        if verbose:
-            print(fmt.cyan("\n--- [Running Tier 4: APK Packaging & Signing Validator] ---"))
-        t4_res = run_tier4_tests(apk_path=apk_path, verbose=verbose)
-        results.append(t4_res)
+        # Tier 2: PMCA Symbol Auditor (audits RicohHook.smali from APK when available, avoiding false positives on Sony private methods)
+        if 2 in active_tiers:
+            if verbose:
+                print(fmt.cyan("\n--- [Running Tier 2: PMCA Framework Symbol Auditor] ---"))
+            t2_target = smali_dir
+            if apk_smali_root:
+                apk_hook = os.path.join(apk_smali_root, "com", "sony", "imaging", "app", "pictureeffectplus", "shooting", "camera", "RicohHook.smali")
+                if os.path.exists(apk_hook):
+                    t2_target = apk_hook
+            t2_res = run_tier2_tests(smali_dir=t2_target, verbose=verbose)
+            results.append(t2_res)
 
-    # Tier 5: Patched APK Bytecode Integrity Auditor
-    if 5 in active_tiers:
-        if verbose:
-            print(fmt.cyan("\n--- [Running Tier 5: Patched APK Bytecode Integrity Auditor] ---"))
-        t5_res = run_tier5_tests(apk_path=apk_path, verbose=verbose)
-        results.append(t5_res)
+        # Tier 3: Input Ergonomics Simulator (audits real OptionMenuLayout, KeyConverter, KeyHandler when APK is provided)
+        if 3 in active_tiers:
+            if verbose:
+                print(fmt.cyan("\n--- [Running Tier 3: Input Ergonomics Simulator] ---"))
+            t3_smali = apk_smali_root if apk_smali_root and os.path.isdir(apk_smali_root) else smali_dir
+            t3_res = run_tier3_tests(smali_dir=t3_smali, apk_path=apk_path, verbose=verbose)
+            results.append(t3_res)
+
+        # Tier 4: APK Packaging & Signing Validator
+        if 4 in active_tiers:
+            if verbose:
+                print(fmt.cyan("\n--- [Running Tier 4: APK Packaging & Signing Validator] ---"))
+            t4_res = run_tier4_tests(apk_path=apk_path, verbose=verbose)
+            results.append(t4_res)
+
+        # Tier 5: Patched APK Bytecode Integrity Auditor
+        if 5 in active_tiers:
+            if verbose:
+                print(fmt.cyan("\n--- [Running Tier 5: Patched APK Bytecode Integrity Auditor] ---"))
+            t5_res = run_tier5_tests(apk_path=apk_path, verbose=verbose)
+            results.append(t5_res)
+    finally:
+        if decompiled_dir and os.path.exists(decompiled_dir):
+            shutil.rmtree(decompiled_dir, ignore_errors=True)
 
     overall_duration = time.time() - overall_start
 

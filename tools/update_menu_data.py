@@ -54,7 +54,7 @@ def update_menu_data(menu_file):
             content = content[:m.start(1)] + tag + content[m.end(1):]
             print(f'Updated {item_id} -> Title: {title}')
         else:
-            print(f'Warning: Could not find Layer2 for {item_id}')
+            raise RuntimeError(f'MenuData.xml update failed: could not find Layer2 for {item_id}')
 
     # 2. Reorder Layer2 blocks inside ApplicationTop so Ricoh presets are at the very top (0..4)
     app_top_match = re.search(r'(<Layer1\b[^>]*ItemId="ApplicationTop"[^>]*>)([\s\S]*?)(</Layer1>)', content)
@@ -78,7 +78,9 @@ def update_menu_data(menu_file):
             content = content[:app_top_match.start(2)] + new_body + content[app_top_match.end(2):]
             print(f'Successfully updated ApplicationTop: only 5 Ricoh presets retained!')
         else:
-            print(f'Warning: Only found {len(block_map)} Ricoh presets in ApplicationTop, skipping reordering.')
+            raise RuntimeError(f'MenuData.xml update failed: only found {len(block_map)}/{len(RICOH_ORDER)} Ricoh presets in ApplicationTop')
+    else:
+        raise RuntimeError('MenuData.xml update failed: ApplicationTop Layer1 not found')
 
     # 3. Add RAW & JPEG and RAW to setPictureStorageFormat Layer1
     quality_match = re.search(r'(<Layer1\b[^>]*ItemId="setPictureStorageFormat"[^>]*>)([\s\S]*?)(</Layer1>)', content)
@@ -120,7 +122,7 @@ def update_menu_data(menu_file):
         else:
             print("setPictureStorageFormat_rawjpeg already present in MenuData.xml")
     else:
-        print("Warning: setPictureStorageFormat Layer1 not found in MenuData.xml")
+        raise RuntimeError("MenuData.xml update failed: setPictureStorageFormat Layer1 not found")
 
     # 4. Remove dead ApplicationSettings Layer1 from Page1 (permanently greyed out by AppSettingController for all 5 preset IDs)
     pat_app_settings = r'\s*<Layer1\b[^>]*ItemId="ApplicationSettings"[^>]*(?:/>|>[\s\S]*?</Layer1>)'
@@ -129,6 +131,9 @@ def update_menu_data(menu_file):
         print("Removed permanently disabled ApplicationSettings item from MenuData.xml Page1")
     else:
         print("Notice: ApplicationSettings item already absent from MenuData.xml")
+
+    # Validate XML well-formedness before writing
+    ET.fromstring(content)
 
     with open(menu_file, 'w', encoding='utf-8') as f:
         f.write(content)

@@ -63,9 +63,17 @@ fi
 PORT="5555"
 TARGET="${CAMERA_IP}:${PORT}"
 RELAY_PID=""
+RELAY_PORT=""
+RELAY_PORT_FILE=""
 cleanup_relay() {
+    if [ -n "${RELAY_PORT}" ]; then
+        adb disconnect "127.0.0.1:${RELAY_PORT}" >/dev/null 2>&1 || true
+    fi
     if [ -n "${RELAY_PID}" ]; then
         kill "${RELAY_PID}" 2>/dev/null || true
+    fi
+    if [ -n "${RELAY_PORT_FILE}" ] && [ -f "${RELAY_PORT_FILE}" ]; then
+        rm -f "${RELAY_PORT_FILE}" 2>/dev/null || true
     fi
 }
 trap cleanup_relay EXIT
@@ -82,36 +90,61 @@ CONNECT_OUT=$(adb connect "${TARGET}" 2>&1 || true)
 echo "${CONNECT_OUT}"
 
 if ! echo "${CONNECT_OUT}" | grep -qE "connected to|already connected"; then
-    echo "⚡ 检测到 macOS 本地网络权限拦截 adb 直连，正在启用 Python 本地端口转发 (127.0.0.1:15555 -> ${TARGET}) ..."
+    RELAY_PORT_FILE=$(mktemp)
+    echo "⚡ 检测到 macOS 本地网络权限拦截 adb 直连，正在启用 Python 本地端口转发 (-> ${TARGET}) ..."
     python3 -c '
 import socket, threading, sys
-target_ip, target_port = sys.argv[1], int(sys.argv[2])
+target_ip, target_port, port_file = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 def pipe(src, dst):
     try:
         while True:
             data = src.recv(65536)
             if not data: break
             dst.sendall(data)
-    except: pass
+    except Exception:
+        pass
     finally:
         try: src.close()
-        except: pass
+        except Exception: pass
         try: dst.close()
-        except: pass
+        except Exception: pass
 srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-srv.bind(("127.0.0.1", 15555))
+try:
+    srv.bind(("127.0.0.1", 15555))
+except OSError:
+    srv.bind(("127.0.0.1", 0))
+chosen_port = srv.getsockname()[1]
+with open(port_file, "w") as pf:
+    pf.write(str(chosen_port))
 srv.listen(5)
 while True:
     client, _ = srv.accept()
     remote = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    remote.connect((target_ip, target_port))
+    try:
+        remote.connect((target_ip, target_port))
+    except Exception:
+        try: client.close()
+        except Exception: pass
+        try: remote.close()
+        except Exception: pass
+        continue
     threading.Thread(target=pipe, args=(client, remote), daemon=True).start()
     threading.Thread(target=pipe, args=(remote, client), daemon=True).start()
-' "${CAMERA_IP}" "${PORT}" &
+' "${CAMERA_IP}" "${PORT}" "${RELAY_PORT_FILE}" &
     RELAY_PID=$!
-    sleep 0.5
-    TARGET="127.0.0.1:15555"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if [ -s "${RELAY_PORT_FILE}" ]; then
+            break
+        fi
+        sleep 0.1
+    done
+    if [ -s "${RELAY_PORT_FILE}" ]; then
+        RELAY_PORT=$(cat "${RELAY_PORT_FILE}")
+    else
+        RELAY_PORT="15555"
+    fi
+    TARGET="127.0.0.1:${RELAY_PORT}"
     adb disconnect "${TARGET}" 2>/dev/null || true
     CONNECT_OUT=$(adb connect "${TARGET}" 2>&1 || true)
     echo "${CONNECT_OUT}"
@@ -132,7 +165,7 @@ adb devices
 
 echo ""
 echo "📦 正在推送并安装: $(basename "${APK_PATH}") ..."
-INSTALL_RES=$(adb -s "${TARGET}" install -r "${APK_PATH}" 2>&1)
+INSTALL_RES=$(adb -s "${TARGET}" install -r "${APK_PATH}" 2>&1 || true)
 echo "${INSTALL_RES}"
 
 if echo "${INSTALL_RES}" | grep -q "Success"; then
@@ -152,7 +185,7 @@ else
     if echo "${INSTALL_RES}" | grep -q "INSTALL_PARSE_FAILED_INCONSISTENT_CERTIFICATES"; then
         echo "⚠️ 检测到相机内已存在不同签名的旧版本，正在卸载旧版本并自动重试全新安装..."
         adb -s "${TARGET}" uninstall com.sony.imaging.app.pictureeffectplus || true
-        REINSTALL_RES=$(adb -s "${TARGET}" install "${APK_PATH}" 2>&1)
+        REINSTALL_RES=$(adb -s "${TARGET}" install "${APK_PATH}" 2>&1 || true)
         echo "${REINSTALL_RES}"
         if echo "${REINSTALL_RES}" | grep -q "Success"; then
             echo ""

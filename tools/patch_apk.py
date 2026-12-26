@@ -16,8 +16,12 @@ import re
 import struct
 
 # Import local tools
-from update_menu_data import update_menu_data
-from sign_apk import sign_apk
+try:
+    from update_menu_data import update_menu_data
+    from sign_apk import sign_apk
+except ImportError:
+    from tools.update_menu_data import update_menu_data
+    from tools.sign_apk import sign_apk
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_SMALI = os.path.join(PROJECT_ROOT, 'src', 'smali', 'RicohHook.smali')
@@ -47,18 +51,20 @@ def patch_controller_smali(controller_path):
 
     # 1. Inject RicohHook.resetHook(this, params) into resetPictureEffectSetting(Pair)
     if "RicohHook;->resetHook" not in content:
-        # Match enter log before mMode = "off"
-        pat1 = r'(invoke-static\s+\{[^}]+\},\s*Lcom/sony/imaging/app/pictureeffectplus/AppLog;->enter\(Ljava/lang/String;Ljava/lang/String;\)V\s*(?:\.line\s+\d+\s*)?sget-object\s+v\d+,\s*Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->mMode:Ljava/lang/String;\s*const-string\s+v\d+,\s*"off")'
+        # Match enter log before mMode = "off" (register-agnostic)
+        pat1 = r'(invoke-static\s+\{[^}]+\},\s*Lcom/sony/imaging/app/pictureeffectplus/AppLog;->enter\(Ljava/lang/String;Ljava/lang/String;\)V\s*(?:\.line\s+\d+\s*)?(sget-object\s+(v\d+),\s*Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->mMode:Ljava/lang/String;\s*const-string\s+(v\d+),\s*"off"))'
         def repl1(m):
-            return 'invoke-static {p0, p1}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->resetHook(Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;Landroid/util/Pair;)V\n\n    sget-object v1, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->mMode:Ljava/lang/String;\n\n    const-string v2, "off"'
+            return (
+                'invoke-static {p0, p1}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->resetHook(Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;Landroid/util/Pair;)V\n\n    '
+                + m.group(2)
+            )
         new_content, count = re.subn(pat1, repl1, content, count=1)
         if count == 0:
             print("Warning: Could not inject RicohHook resetHook via regex. Trying fuzzy fallback...")
-            # Fallback search
-            sub_target = 'sget-object v1, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->mMode:Ljava/lang/String;'
-            if sub_target in content:
-                new_content = content.replace(sub_target, 'invoke-static {p0, p1}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->resetHook(Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;Landroid/util/Pair;)V\n    ' + sub_target, 1)
+            sub_pat = r'(sget-object\s+v\d+,\s*Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->mMode:Ljava/lang/String;)'
+            new_content, _ = re.subn(sub_pat, r'invoke-static {p0, p1}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->resetHook(Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;Landroid/util/Pair;)V\n\n    \1', content, count=1)
         content = new_content
+    record_patch_status("RicohHook;->resetHook" in content, "PictureEffectPlusController.smali: resetHook()")
 
     # 2. Smart dispatch in setPlusPictureEffect: bypass resetPictureEffectSetting for Ricoh presets
     target_reset_call = 'invoke-direct {p0, p1}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->resetPictureEffectSetting(Landroid/util/Pair;)V'
@@ -190,26 +196,51 @@ def patch_controller_smali(controller_path):
         content = content.replace(target_avail_val, repl_avail_val, 1)
         print("Successfully patched PictureEffectPlusController.getAvailableValue() to bypass RAW/Burst hardware inhibition")
 
-    # 8. Keep ApplicationTop and Ricoh presets enabled in isAvailable() even when RAW/RAW+JPEG is active
+    # 8. Keep ApplicationTop and Ricoh presets enabled in isAvailable() via RicohHook helper
     target_is_avail = """    invoke-super {p0, p1}, Lcom/sony/imaging/app/base/shooting/camera/PictureEffectController;->isAvailable(Ljava/lang/String;)Z
 
     move-result v0"""
-    repl_is_avail = """    const/4 v0, 0x1"""
-    if target_is_avail in content:
-        content = content.replace(target_is_avail, repl_is_avail, 1)
-        print("Successfully patched PictureEffectPlusController.isAvailable() to keep filter menu active in RAW mode")
+    repl_is_avail = """    invoke-super {p0, p1}, Lcom/sony/imaging/app/base/shooting/camera/PictureEffectController;->isAvailable(Ljava/lang/String;)Z
 
-    # 9. Prevent PictureEffectIcon OSD hiding & caution dialogs in RAW mode via isUnavailableSceneFactor()
+    move-result v0
+
+    invoke-static {p1, v0}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->isFilterAvailable(Ljava/lang/String;Z)Z
+
+    move-result v0"""
+    if target_is_avail in content and "RicohHook;->isFilterAvailable" not in content:
+        content = content.replace(target_is_avail, repl_is_avail, 1)
+        print("Successfully patched PictureEffectPlusController.isAvailable() via RicohHook.isFilterAvailable()")
+    record_patch_status("RicohHook;->isFilterAvailable" in content, "PictureEffectPlusController.smali: isAvailable()")
+
+    # 9. Prevent PictureEffectIcon OSD hiding & caution dialogs in RAW mode via RicohHook helper
     target_scene_1 = """    invoke-super {p0, v0}, Lcom/sony/imaging/app/base/shooting/camera/PictureEffectController;->isUnavailableSceneFactor(Ljava/lang/String;)Z
+
+    move-result v0"""
+    repl_scene_1 = """    invoke-super {p0, v0}, Lcom/sony/imaging/app/base/shooting/camera/PictureEffectController;->isUnavailableSceneFactor(Ljava/lang/String;)Z
+
+    move-result v0
+
+    invoke-static {p1, v0}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->isSceneFactorUnavailable(Ljava/lang/String;Z)Z
 
     move-result v0"""
     target_scene_2 = """    invoke-super {p0, p1}, Lcom/sony/imaging/app/base/shooting/camera/PictureEffectController;->isUnavailableSceneFactor(Ljava/lang/String;)Z
 
     move-result v0"""
-    if target_scene_1 in content and target_scene_2 in content:
-        content = content.replace(target_scene_1, "    const/4 v0, 0x0", 1)
-        content = content.replace(target_scene_2, "    const/4 v0, 0x0", 1)
-        print("Successfully patched PictureEffectPlusController.isUnavailableSceneFactor() to keep OSD filter icon visible in RAW mode")
+    repl_scene_2 = """    invoke-super {p0, p1}, Lcom/sony/imaging/app/base/shooting/camera/PictureEffectController;->isUnavailableSceneFactor(Ljava/lang/String;)Z
+
+    move-result v0
+
+    invoke-static {p1, v0}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->isSceneFactorUnavailable(Ljava/lang/String;Z)Z
+
+    move-result v0"""
+    if "RicohHook;->isSceneFactorUnavailable" not in content and target_scene_1 in content and target_scene_2 in content:
+        content = content.replace(target_scene_1, repl_scene_1, 1)
+        content = content.replace(target_scene_2, repl_scene_2, 1)
+        print("Successfully patched PictureEffectPlusController.isUnavailableSceneFactor() via RicohHook.isSceneFactorUnavailable()")
+    record_patch_status(
+        content.count("RicohHook;->isSceneFactorUnavailable") >= 2,
+        "PictureEffectPlusController.smali: isUnavailableSceneFactor()"
+    )
 
     # 10. Make setSADriveMode() a no-op so closing PictureEffectPlusOptionMenuLayout never clobbers user's Drive Mode
     pat_sa_dm = r'\.method public setSADriveMode\(\)V[\s\S]*?\.end method'
@@ -222,6 +253,13 @@ def patch_controller_smali(controller_path):
     content, c_sadm = re.subn(pat_sa_dm, repl_sa_dm, content, count=1)
     if c_sadm > 0:
         print("Successfully patched PictureEffectPlusController.setSADriveMode() to preserve user Drive Mode")
+
+    record_patch_status("RicohHook;->applyHook" in content, "PictureEffectPlusController.smali: applyHook()")
+    record_patch_status(
+        "getAvailableValue" not in target_avail_val or "getSupportedValue(Ljava/lang/String;)Ljava/util/List;" in content,
+        "PictureEffectPlusController.smali: getAvailableValue() -> getSupportedValue()"
+    )
+    record_patch_status(c_sadm > 0, "PictureEffectPlusController.smali: setSADriveMode() no-op")
 
     with open(controller_path, 'w', encoding='utf-8') as f:
         f.write(content)
@@ -269,6 +307,9 @@ def patch_base_menu_service_smali(bms_path):
             print("Successfully hooked getMenuItemGuideText in BaseMenuService.smali")
         else:
             print("Warning: Could not hook getMenuItemGuideText in BaseMenuService.smali")
+
+    record_patch_status("RicohHook;->getFilterName" in content, "BaseMenuService.smali: getFilterName()")
+    record_patch_status("RicohHook;->getFilterGuide" in content, "BaseMenuService.smali: getFilterGuide()")
 
     with open(bms_path, 'w', encoding='utf-8') as f:
         f.write(content)
@@ -381,7 +422,7 @@ def patch_option_menu_layout_smali(layout_path):
     if c_spmid > 0:
         print("Successfully patched setPreviousMenuID() with null check")
 
-    # 5. Replace pushedMenuKey() to null-guard mPreviousSelectedeffect, avoid double setValue on cancel, and closeLayout() cleanly
+    # 5. Replace pushedMenuKey() to null-guard mPreviousSelectedeffect, avoid double setValue on cancel, and call closeMenuLayout(null) (prevents zombie MenuState deadlock)
     pat_pmk = r'\.method public pushedMenuKey\(\)I[\s\S]*?\.end method'
     repl_pmk = '''.method public pushedMenuKey()I
     .locals 4
@@ -414,7 +455,9 @@ def patch_option_menu_layout_smali(layout_path):
 
     if-nez v1, :cond_2
 
-    invoke-virtual {p0}, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->closeLayout()V
+    const/4 v2, 0x0
+
+    invoke-virtual {p0, v2}, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->closeMenuLayout(Landroid/os/Bundle;)V
 
     :goto_0
     return v0
@@ -528,16 +571,22 @@ def patch_option_menu_layout_smali(layout_path):
     # 11a. Configure live-view preview menu in onCreateView() via RicohHook.setupLivePreviewMenu()
     ocv_locals_pat = (
         r'(\.method public onCreateView\(Landroid/view/LayoutInflater;Landroid/view/ViewGroup;Landroid/os/Bundle;\)Landroid/view/View;\s*)'
-        r'\.locals 4\b'
+        r'\.locals (\d+)\b'
     )
-    content, c_ocv_locals = re.subn(ocv_locals_pat, r'\1.locals 5', content, count=1)
+    m_ocv_loc = re.search(ocv_locals_pat, content)
+    if m_ocv_loc:
+        if int(m_ocv_loc.group(2)) < 5:
+            content, c_ocv_locals = re.subn(ocv_locals_pat, r'\1.locals 5', content, count=1)
+        else:
+            c_ocv_locals = 1
+    else:
+        c_ocv_locals = 0
 
     ocv_ret_pat = (
-        r'(    const-string v1, "onCreateView optionMenuLayout"\s*'
-        r'invoke-static \{v1\}, Lcom/sony/imaging/app/util/PTag;->end\(Ljava/lang/String;\)V\s*(?:\.line \d+\s*)?)'
-        r'iget-object v1, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mCurrentView:Landroid/view/ViewGroup;\s*'
-        r'return-object v1\s*'
-        r'\.end method'
+        r'(    const-string v\d+, "onCreateView optionMenuLayout"\s*'
+        r'invoke-static \{v\d+\}, Lcom/sony/imaging/app/util/PTag;->end\(Ljava/lang/String;\)V\s*(?:\.line \d+\s*)?)'
+        r'iget-object (v\d+), p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mCurrentView:Landroid/view/ViewGroup;\s*'
+        r'return-object \2'
     )
     ocv_ret_repl = (
         r'\1iget-object v0, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mCurrentView:Landroid/view/ViewGroup;\n\n'
@@ -546,8 +595,7 @@ def patch_option_menu_layout_smali(layout_path):
         r'    iget-object v3, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mGuideTextView:Landroid/widget/TextView;\n\n'
         r'    iget-object v4, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mSpecialScreenView:Lcom/sony/imaging/app/base/menu/layout/SpecialScreenView;\n\n'
         r'    invoke-static {v0, v1, v2, v3, v4}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->setupLivePreviewMenu(Landroid/view/ViewGroup;Landroid/widget/ImageView;Landroid/widget/TextView;Landroid/widget/TextView;Landroid/view/View;)V\n\n'
-        r'    return-object v0\n'
-        r'.end method'
+        r'    return-object v0'
     )
     content, c_ocv_ret = re.subn(ocv_ret_pat, ocv_ret_repl, content, count=1)
     record_patch_status(
@@ -557,11 +605,11 @@ def patch_option_menu_layout_smali(layout_path):
 
     # 11b. Skip static sample PNG loading in onItemSelected() and onResume() for live viewfinder preview
     static_bg_pat = (
-        r'\s*iget-object v0, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mBackgroundImageView:Landroid/widget/ImageView;\s*'
-        r'iget-object v1, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mSelectedItemId:Ljava/lang/String;\s*'
-        r'invoke-direct \{p0, v1\}, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->getBackgroundDrawable\(Ljava/lang/String;\)I\s*'
-        r'move-result v1\s*'
-        r'invoke-virtual \{v0, v1\}, Landroid/widget/ImageView;->setBackgroundResource\(I\)V'
+        r'\s*iget-object v\d+, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mBackgroundImageView:Landroid/widget/ImageView;\s*'
+        r'iget-object v\d+, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->(?:mSelectedItemId|mPreviousSelectedeffect):Ljava/lang/String;\s*'
+        r'invoke-direct \{p0, v\d+\}, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->getBackgroundDrawable\(Ljava/lang/String;\)I\s*'
+        r'move-result v\d+\s*'
+        r'invoke-virtual \{v\d+, v\d+\}, Landroid/widget/ImageView;->setBackgroundResource\(I\)V'
     )
     content, c_bg = re.subn(static_bg_pat, '', content)
     record_patch_status(
@@ -571,22 +619,18 @@ def patch_option_menu_layout_smali(layout_path):
 
     # 12. Remove duplicate mItemNameView.setText() in onItemSelected() (already updated by super.onItemSelected())
     dup_title_pat = (
-        r'iput-object v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mSelectedItemId:Ljava/lang/String;'
+        r'(iput-object v\d+, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mSelectedItemId:Ljava/lang/String;'
+        r'(?:\s*(?:\.line \d+\s*)?iget-object v\d+, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mSelectedItemId:Ljava/lang/String;\s*'
+        r'iput-object v\d+, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->SELECT_EFFECT_ID:Ljava/lang/String;)?)'
         r'\s*(?:\.line \d+\s*)?'
-        r'iget-object v0, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mItemNameView:Landroid/widget/TextView;\s*'
-        r'iget-object v1, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mService:Lcom/sony/imaging/app/base/menu/BaseMenuService;\s*'
-        r'iget-object v2, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mSelectedItemId:Ljava/lang/String;\s*'
-        r'invoke-virtual \{v1, v2\}, Lcom/sony/imaging/app/base/menu/BaseMenuService;->getMenuItemText\(Ljava/lang/String;\)Ljava/lang/CharSequence;\s*'
-        r'move-result-object v1\s*'
-        r'invoke-virtual \{v0, v1\}, Landroid/widget/TextView;->setText\(Ljava/lang/CharSequence;\)V'
+        r'iget-object v\d+, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mItemNameView:Landroid/widget/TextView;\s*'
+        r'iget-object v\d+, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mService:Lcom/sony/imaging/app/base/menu/BaseMenuService;\s*'
+        r'iget-object v\d+, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mSelectedItemId:Ljava/lang/String;\s*'
+        r'invoke-virtual \{v\d+, v\d+\}, Lcom/sony/imaging/app/base/menu/BaseMenuService;->getMenuItemText\(Ljava/lang/String;\)Ljava/lang/CharSequence;\s*'
+        r'move-result-object v\d+\s*'
+        r'invoke-virtual \{v\d+, v\d+\}, Landroid/widget/TextView;->setText\(Ljava/lang/CharSequence;\)V'
     )
-    # Note: the iput-object instruction is on p0: `iput-object v0, p0, ...`
-    dup_title_pat = dup_title_pat.replace(
-        'iput-object v0, Lcom/sony/imaging',
-        'iput-object v0, p0, Lcom/sony/imaging'
-    )
-    dup_title_repl = 'iput-object v0, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout;->mSelectedItemId:Ljava/lang/String;'
-    content, c_dup_title = re.subn(dup_title_pat, dup_title_repl, content, count=1)
+    content, c_dup_title = re.subn(dup_title_pat, r'\1', content, count=1)
     record_patch_status(c_dup_title > 0, "PictureEffectPlusOptionMenuLayout.smali: remove duplicate mItemNameView.setText() in onItemSelected()")
 
     # 13. Restore Ricoh filter cleanly in onPause() if user exits while holding C2
@@ -698,14 +742,19 @@ def patch_option_menu_adapter_smali(adapter_path):
     with open(adapter_path, 'r', encoding='utf-8') as f:
         content = f.read()
 
-    pat_double_decode = (
-        r'(iget-object v2, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout\$PictureEffectSpecialBaseMenuAdapter;->mService:Lcom/sony/imaging/app/base/menu/BaseMenuService;\s*'
-        r'invoke-virtual \{v2, v1\}, Lcom/sony/imaging/app/base/menu/BaseMenuService;->getMenuItemDrawable\(Ljava/lang/String;\)Landroid/graphics/drawable/Drawable;\s*(?:\.line \d+\s*)?)'
-        r'(iget-object v2, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout\$PictureEffectSpecialBaseMenuAdapter;->mService:Lcom/sony/imaging/app/base/menu/BaseMenuService;\s*'
-        r'invoke-virtual \{v2, v1\}, Lcom/sony/imaging/app/base/menu/BaseMenuService;->getMenuItemDrawable\(Ljava/lang/String;\)Landroid/graphics/drawable/Drawable;\s*move-result-object v0)'
-    )
-    content, c_dec = re.subn(pat_double_decode, r'\2', content, count=1)
-    record_patch_status(c_dec > 0, "PictureEffectSpecialBaseMenuAdapter.smali: remove double getMenuItemDrawable() call")
+    draw_call_sig = 'Lcom/sony/imaging/app/base/menu/BaseMenuService;->getMenuItemDrawable(Ljava/lang/String;)Landroid/graphics/drawable/Drawable;'
+    draw_count = content.count(draw_call_sig)
+    if draw_count == 1:
+        record_patch_status(True, "PictureEffectSpecialBaseMenuAdapter.smali: single getMenuItemDrawable() call")
+    else:
+        pat_double_decode = (
+            r'(iget-object v\d+, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout\$PictureEffectSpecialBaseMenuAdapter;->mService:Lcom/sony/imaging/app/base/menu/BaseMenuService;\s*'
+            r'invoke-virtual \{v\d+, v\d+\}, Lcom/sony/imaging/app/base/menu/BaseMenuService;->getMenuItemDrawable\(Ljava/lang/String;\)Landroid/graphics/drawable/Drawable;\s*(?:\.line \d+\s*)?)'
+            r'(iget-object v\d+, p0, Lcom/sony/imaging/app/pictureeffectplus/shooting/layout/PictureEffectPlusOptionMenuLayout\$PictureEffectSpecialBaseMenuAdapter;->mService:Lcom/sony/imaging/app/base/menu/BaseMenuService;\s*'
+            r'invoke-virtual \{v\d+, v\d+\}, Lcom/sony/imaging/app/base/menu/BaseMenuService;->getMenuItemDrawable\(Ljava/lang/String;\)Landroid/graphics/drawable/Drawable;\s*move-result-object v\d+)'
+        )
+        content, c_dec = re.subn(pat_double_decode, r'\2', content, count=1)
+        record_patch_status(c_dec > 0 and content.count(draw_call_sig) == 1, "PictureEffectSpecialBaseMenuAdapter.smali: remove double getMenuItemDrawable() call")
 
     with open(adapter_path, 'w', encoding='utf-8') as f:
         f.write(content)
@@ -715,29 +764,26 @@ def patch_ee_state_smali(ee_state_path):
     with open(ee_state_path, 'r', encoding='utf-8') as f:
         content = f.read()
 
-    target = """    invoke-static {}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->getInstance()Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;
-
-    move-result-object v0
-
-    invoke-virtual {v0}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->forceEffectOptionSetting()V"""
-
-    repl = """    invoke-static {}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->getInstance()Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;
-
-    move-result-object v0
-
-    invoke-virtual {v0}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->forceEffectSetting()V
-
-    invoke-static {}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->getInstance()Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;
-
-    move-result-object v0
-
-    invoke-virtual {v0}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->forceEffectOptionSetting()V"""
-
-    if target in content and "forceEffectSetting" not in content:
-        content = content.replace(target, repl, 1)
-        print("Successfully injected forceEffectSetting() in PictureEffectEEState.onResume()")
-    else:
-        print("Notice: forceEffectSetting() already present or target not found in PictureEffectEEState.smali")
+    if "forceEffectSetting()V" not in content:
+        pat_ee = (
+            r'(invoke-static \{\}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->getInstance\(\)Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;\s*'
+            r'(?:\.line \d+\s*)?'
+            r'move-result-object (v\d+)\s*'
+            r'(?:\.line \d+\s*)?'
+            r'invoke-virtual \{\2\}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->forceEffectOptionSetting\(\)V)'
+        )
+        def repl_ee(m):
+            reg = m.group(2)
+            return (
+                f'invoke-static {{}}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->getInstance()Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;\n\n'
+                f'    move-result-object {reg}\n\n'
+                f'    invoke-virtual {{{reg}}}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->forceEffectSetting()V\n\n'
+                + m.group(1)
+            )
+        content, c_ee = re.subn(pat_ee, repl_ee, content, count=1)
+        if c_ee > 0:
+            print("Successfully injected forceEffectSetting() in PictureEffectEEState.onResume()")
+    record_patch_status("forceEffectSetting()V" in content, "PictureEffectEEState.smali: forceEffectSetting() in onResume()")
 
     with open(ee_state_path, 'w', encoding='utf-8') as f:
         f.write(content)
@@ -747,7 +793,7 @@ def patch_app_root_smali(app_root_path):
     with open(app_root_path, 'r', encoding='utf-8') as f:
         content = f.read()
 
-    # 1. Patch finish(Lcom/sony/imaging/app/fw/AppRoot$FINISH_TYPE;)V
+    # 1. Patch finish(Lcom/sony/imaging/app/fw/AppRoot$FINISH_TYPE;)V respecting FINISH_TYPE
     pat_finish = r'\.method public finish\(Lcom/sony/imaging/app/fw/AppRoot\$FINISH_TYPE;\)V[\s\S]*?\.end method'
     repl_finish = '''.method public finish(Lcom/sony/imaging/app/fw/AppRoot$FINISH_TYPE;)V
     .locals 7
@@ -757,6 +803,14 @@ def patch_app_root_smali(app_root_path):
     const-string v1, "DLApp Shutdown"
 
     invoke-static {v1}, Lcom/sony/imaging/app/util/PTag;->start(Ljava/lang/String;)V
+
+    sget-object v1, Lcom/sony/imaging/app/fw/AppRoot$FINISH_TYPE;->ONLY_DACONNECTIONMANAGER:Lcom/sony/imaging/app/fw/AppRoot$FINISH_TYPE;
+
+    if-ne v1, p1, :cond_check_activity
+
+    const/4 v0, 0x1
+
+    sput-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sShouldKillProcessOnDestroy:Z
 
     :try_start_0
     const/4 v0, 0x0
@@ -785,28 +839,37 @@ def patch_app_root_smali(app_root_path):
     :try_end_0
     .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
 
-    :goto_0
+    :goto_dacm_done
     invoke-super {p0}, Landroid/app/Activity;->finish()V
 
+    goto :goto_status
+
+    :catch_0
+    move-exception v0
+
+    goto :goto_dacm_done
+
+    :cond_check_activity
+    sget-object v1, Lcom/sony/imaging/app/fw/AppRoot$FINISH_TYPE;->ONLY_ACTIVITY:Lcom/sony/imaging/app/fw/AppRoot$FINISH_TYPE;
+
+    if-ne v1, p1, :goto_status
+
+    invoke-super {p0}, Landroid/app/Activity;->finish()V
+
+    :goto_status
     const/4 v1, 0x3
 
     invoke-static {v1}, Lcom/sony/imaging/app/fw/RunStatus;->setStatus(I)V
 
     return-void
-
-    :catch_0
-    move-exception v0
-
-    goto :goto_0
 .end method'''
 
     new_content, c1 = re.subn(pat_finish, repl_finish, content, count=1)
     if c1 > 0:
-        print("Successfully patched AppRoot.finish(FINISH_TYPE) with clean DACM exit & Activity.finish()")
-    else:
-        print("Warning: Could not patch AppRoot.finish(FINISH_TYPE)")
+        print("Successfully patched AppRoot.finish(FINISH_TYPE) respecting ONLY_DACONNECTIONMANAGER / ONLY_ACTIVITY")
+    record_patch_status(c1 > 0, "AppRoot.smali: finish(FINISH_TYPE)")
 
-    # 2. Patch onDestroy()V
+    # 2. Patch onDestroy()V with guarded process kill
     pat_destroy = r'\.method protected final onDestroy\(\)V[\s\S]*?\.end method'
     repl_destroy = '''.method protected final onDestroy()V
     .locals 1
@@ -814,20 +877,28 @@ def patch_app_root_smali(app_root_path):
     .prologue
     invoke-super {p0}, Landroid/app/Activity;->onDestroy()V
 
+    sget-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sShouldKillProcessOnDestroy:Z
+
+    if-eqz v0, :cond_no_kill
+
+    const/4 v0, 0x0
+
+    sput-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sShouldKillProcessOnDestroy:Z
+
     invoke-static {}, Landroid/os/Process;->myPid()I
 
     move-result v0
 
     invoke-static {v0}, Landroid/os/Process;->killProcess(I)V
 
+    :cond_no_kill
     return-void
 .end method'''
 
     new_content, c2 = re.subn(pat_destroy, repl_destroy, new_content, count=1)
     if c2 > 0:
-        print("Successfully patched AppRoot.onDestroy() with process kill")
-    else:
-        print("Warning: Could not patch AppRoot.onDestroy()")
+        print("Successfully patched AppRoot.onDestroy() with guarded process kill")
+    record_patch_status(c2 > 0, "AppRoot.smali: guarded onDestroy()")
 
     with open(app_root_path, 'w', encoding='utf-8') as f:
         f.write(new_content)
@@ -875,7 +946,7 @@ def patch_key_handler_smali(key_handler_path):
         content += extra_methods
         print("Successfully appended pushedEnter5WayFuncKey and pushedEnterJoyStickFuncKey to key handler")
 
-    # Add C2 (Delete / Custom2) Hold-to-Compare handlers + S1 auto-restore guard
+    # Add C2 (Delete / Custom2) Hold-to-Compare handlers (delegate to super when Ricoh inactive) + S1 auto-restore guard
     if '.method public onDeleteKeyPushed(Landroid/view/KeyEvent;)I' not in content:
         compare_methods = '''
 .method public onDeleteKeyPushed(Landroid/view/KeyEvent;)I
@@ -889,6 +960,13 @@ def patch_key_handler_smali(key_handler_path):
 
     move-result v0
 
+    if-nez v0, :cond_del_p_done
+
+    invoke-super {p0, p1}, Lcom/sony/imaging/app/base/shooting/trigger/S1OffEEStateKeyHandler;->onDeleteKeyPushed(Landroid/view/KeyEvent;)I
+
+    move-result v0
+
+    :cond_del_p_done
     return v0
 .end method
 
@@ -903,6 +981,13 @@ def patch_key_handler_smali(key_handler_path):
 
     move-result v0
 
+    if-nez v0, :cond_del_r_done
+
+    invoke-super {p0, p1}, Lcom/sony/imaging/app/base/shooting/trigger/S1OffEEStateKeyHandler;->onDeleteKeyReleased(Landroid/view/KeyEvent;)I
+
+    move-result v0
+
+    :cond_del_r_done
     return v0
 .end method
 
@@ -917,6 +1002,13 @@ def patch_key_handler_smali(key_handler_path):
 
     move-result v0
 
+    if-nez v0, :cond_c2_p_done
+
+    invoke-super {p0, p1}, Lcom/sony/imaging/app/base/shooting/trigger/S1OffEEStateKeyHandler;->onCustom2KeyPushed(Landroid/view/KeyEvent;)I
+
+    move-result v0
+
+    :cond_c2_p_done
     return v0
 .end method
 
@@ -931,6 +1023,13 @@ def patch_key_handler_smali(key_handler_path):
 
     move-result v0
 
+    if-nez v0, :cond_c2_r_done
+
+    invoke-super {p0, p1}, Lcom/sony/imaging/app/base/shooting/trigger/S1OffEEStateKeyHandler;->onCustom2KeyReleased(Landroid/view/KeyEvent;)I
+
+    move-result v0
+
+    :cond_c2_r_done
     return v0
 .end method
 
@@ -1021,32 +1120,40 @@ def patch_stable_layout_smali(stable_layout_path):
     with open(stable_layout_path, 'w', encoding='utf-8') as f:
         f.write(content)
 
+KEY_CONVERTER_PATCH_REGEX = (
+    r'(invoke-interface\s+\{(v\d+),\s*(v\d+)\},\s*'
+    r'Lcom/sony/imaging/app/fw/ICustomKeyMgr;->get\(I\)Lcom/sony/imaging/app/fw/ICustomKey;\s*'
+    r'(?:\.line\s+\d+\s*)?'
+    r'move-result-object\s+(v\d+))'
+)
+
 def patch_key_converter_smali(key_converter_path):
     print(f"Patching {key_converter_path}...")
     with open(key_converter_path, 'r', encoding='utf-8') as f:
         content = f.read()
 
-    target = """    invoke-interface {v11, v2}, Lcom/sony/imaging/app/fw/ICustomKeyMgr;->get(I)Lcom/sony/imaging/app/fw/ICustomKey;
+    if ":cond_ricoh_not_center" in content:
+        record_patch_status(True, "KeyConverter.smali: scanCode 0xe8 center bypass already present")
+        return
 
-    move-result-object v7"""
-
-    repl = """    invoke-interface {v11, v2}, Lcom/sony/imaging/app/fw/ICustomKeyMgr;->get(I)Lcom/sony/imaging/app/fw/ICustomKey;
-
-    move-result-object v7
-
-    const/16 v11, 0xe8
-
-    if-ne v2, v11, :cond_ricoh_not_center
-
-    const/4 v7, 0x0
-
-    :cond_ricoh_not_center"""
-
-    if target in content:
-        content = content.replace(target, repl, 1)
-        print("Successfully patched KeyConverter.smali: scanCode 0xe8 (Center Button) bypasses custom key intercept -> pushedCenterKey()")
+    m = re.search(KEY_CONVERTER_PATCH_REGEX, content)
+    if m:
+        full_match, mgr_reg, code_reg, res_reg = m.group(1), m.group(2), m.group(3), m.group(4)
+        if mgr_reg != res_reg and mgr_reg != code_reg:
+            repl = (
+                f"{full_match}\n\n"
+                f"    const/16 {mgr_reg}, 0xe8\n\n"
+                f"    if-ne {code_reg}, {mgr_reg}, :cond_ricoh_not_center\n\n"
+                f"    const/4 {res_reg}, 0x0\n\n"
+                f"    :cond_ricoh_not_center"
+            )
+            content = content[:m.start(1)] + repl + content[m.end(1):]
+            print(f"Successfully patched KeyConverter.smali ({mgr_reg}, {code_reg}, {res_reg}): scanCode 0xe8 bypass -> pushedCenterKey()")
+            record_patch_status(True, "KeyConverter.smali: scanCode 0xe8 center bypass")
+        else:
+            record_patch_status(False, f"KeyConverter.smali: register collision ({mgr_reg}, {code_reg}, {res_reg})")
     else:
-        print("Warning: target invoke-interface mCustomKeyMgr not found in KeyConverter.smali")
+        record_patch_status(False, "KeyConverter.smali: target invoke-interface mCustomKeyMgr not found")
 
     with open(key_converter_path, 'w', encoding='utf-8') as f:
         f.write(content)
@@ -1082,6 +1189,7 @@ def patch_drive_mode_controller_smali(dmc_path):
         print("PictureEffectPlusDriveModeController.smali already hooked.")
     else:
         print("Warning: target getBackupEffectValue not found in PictureEffectPlusDriveModeController.smali")
+    record_patch_status("RicohHook;->isRicohPreset" in content, "PictureEffectPlusDriveModeController.smali: isAvailable()")
 
     with open(dmc_path, 'w', encoding='utf-8') as f:
         f.write(content)
@@ -1118,6 +1226,7 @@ def patch_force_setting_state_smali(fss_path):
         print("Successfully patched PictureEffectPlusForceSettingState.smali: prevent native Sony PictureEffect and ForceSettingTimerTask loop")
     else:
         print("Warning: target getBackupEffectValue not found in PictureEffectPlusForceSettingState.smali")
+    record_patch_status("cond_ricoh_fss_skip" in content, "PictureEffectPlusForceSettingState.smali: onSetForceSetting()")
 
     with open(fss_path, 'w', encoding='utf-8') as f:
         f.write(content)
@@ -1127,16 +1236,17 @@ def patch_executor_creator_smali(ec_path):
     with open(ec_path, 'r', encoding='utf-8') as f:
         content = f.read()
 
-    target = """    invoke-virtual {v3}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->forceEffectOptionSetting()V"""
-    repl = """    invoke-virtual {v3}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->forceEffectSetting()V
+    if "forceEffectOptionSetting()V" not in content:
+        print("Notice: forceEffectOptionSetting() absent in PictureEffectPlusExecutorCreator.smali (older firmware layout), skipping.")
+        return
 
-    invoke-virtual {v3}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->forceEffectOptionSetting()V"""
-
-    if target in content and "forceEffectSetting()\n\n    invoke-virtual {v3}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->forceEffectOptionSetting()" not in content:
-        content = content.replace(target, repl, 1)
-        print("Successfully patched PictureEffectPlusExecutorCreator.smali: restore Ricoh LUT & matrix when returning from Playback")
-    else:
-        print("PictureEffectPlusExecutorCreator.smali already hooked or target not found.")
+    if "forceEffectSetting()V" not in content:
+        pat_ec = r'(invoke-virtual \{(v\d+)\}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->forceEffectOptionSetting\(\)V)'
+        repl_ec = r'invoke-virtual {\2}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;->forceEffectSetting()V\n\n    \1'
+        content, c_ec = re.subn(pat_ec, repl_ec, content, count=1)
+        if c_ec > 0:
+            print("Successfully patched PictureEffectPlusExecutorCreator.smali: restore Ricoh LUT & matrix when returning from Playback")
+    record_patch_status("forceEffectSetting()V" in content, "PictureEffectPlusExecutorCreator.smali: forceEffectSetting()")
 
     with open(ec_path, 'w', encoding='utf-8') as f:
         f.write(content)
@@ -1170,6 +1280,8 @@ def patch_resources_arsc(arsc_path):
     res_type, header_size, file_size, pkg_cnt = struct.unpack('<HHII', data[:12])
     sp_offset = header_size
     sp_type, sp_hdr_size, sp_chunk_size, str_cnt, sty_cnt, flags, str_start, sty_start = struct.unpack('<HHIIIIII', data[sp_offset:sp_offset+28])
+    if (flags & 0x100) == 0:
+        raise RuntimeError(f"Unsupported UTF-16 resources.arsc string pool (flags=0x{flags:x}). Expected UTF-8 (0x100).")
     offsets = struct.unpack(f'<{str_cnt}I', data[sp_offset+28 : sp_offset+28+4*str_cnt])
     strings_data_start = sp_offset + str_start
 
@@ -1226,7 +1338,7 @@ def patch_resources_arsc(arsc_path):
 
     def encode_str(s):
         u8 = s.encode('utf-8')
-        u16_len = len(s)
+        u16_len = len(s.encode('utf-16-le')) // 2
         u8_len = len(u8)
         buf = bytearray()
         if u16_len > 0x7f:
@@ -1252,16 +1364,23 @@ def patch_resources_arsc(arsc_path):
     while len(repacked_str_data) % 4 != 0:
         repacked_str_data.append(0)
 
-    new_sp_chunk_size = str_start + len(repacked_str_data)
+    styles_data = b''
+    new_sty_start = sty_start
+    if sty_cnt > 0 and sty_start > 0:
+        styles_data = bytes(data[sp_offset + sty_start : sp_offset + sp_chunk_size])
+        new_sty_start = str_start + len(repacked_str_data)
+
+    new_sp_chunk_size = str_start + len(repacked_str_data) + len(styles_data)
     diff = new_sp_chunk_size - sp_chunk_size
 
     new_offsets_bytes = struct.pack(f'<{str_cnt}I', *repacked_offsets)
     new_sp_chunk = bytearray()
-    new_sp_chunk.extend(struct.pack('<HHIIIIII', sp_type, sp_hdr_size, new_sp_chunk_size, str_cnt, sty_cnt, flags, str_start, sty_start))
+    new_sp_chunk.extend(struct.pack('<HHIIIIII', sp_type, sp_hdr_size, new_sp_chunk_size, str_cnt, sty_cnt, flags, str_start, new_sty_start))
     new_sp_chunk.extend(new_offsets_bytes)
     while len(new_sp_chunk) < str_start:
         new_sp_chunk.append(0)
     new_sp_chunk.extend(repacked_str_data)
+    new_sp_chunk.extend(styles_data)
 
     rest_of_data = data[sp_offset + sp_chunk_size:]
     new_file_size = file_size + diff
@@ -1277,14 +1396,14 @@ def patch_app_name_smali(app_smali_path):
     with open(app_smali_path, 'r', encoding='utf-8') as f:
         content = f.read()
 
-    target_hook = 'invoke-static {}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->getAppTitle()Ljava/lang/String;\n\n    move-result-object v3'
-    if target_hook not in content:
+    target_hook_tmpl = 'invoke-static {}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->getAppTitle()Ljava/lang/String;\n\n    move-result-object {reg}'
+    if 'RicohHook;->getAppTitle()Ljava/lang/String;' not in content:
         if r'const-string v3, "\u7406\u5149\u76f8\u673a"' in content:
-            content = content.replace(r'const-string v3, "\u7406\u5149\u76f8\u673a"', target_hook, 1)
+            content = content.replace(r'const-string v3, "\u7406\u5149\u76f8\u673a"', target_hook_tmpl.replace('{reg}', 'v3'), 1)
             record_patch_status(True, "PictureEffectPlus.smali: dynamic getAppTitle")
         else:
-            pat = r'invoke-virtual\s+\{p0\},\s*Lcom/sony/imaging/app/pictureeffectplus/PictureEffectPlus;->getResources\(\)Landroid/content/res/Resources;[\s\S]*?invoke-virtual\s+\{v\d+,\s*v\d+\},\s*Landroid/content/res/Resources;->getString\(I\)Ljava/lang/String;\s*move-result-object\s+v\d+'
-            content, c = re.subn(pat, lambda m: target_hook, content, count=1)
+            pat = r'invoke-virtual\s+\{p0\},\s*Lcom/sony/imaging/app/pictureeffectplus/PictureEffectPlus;->getResources\(\)Landroid/content/res/Resources;[\s\S]*?invoke-virtual\s+\{v\d+,\s*v\d+\},\s*Landroid/content/res/Resources;->getString\(I\)Ljava/lang/String;\s*(?:\.line\s+\d+\s*)?move-result-object\s+(v\d+)'
+            content, c = re.subn(pat, lambda m: target_hook_tmpl.replace('{reg}', m.group(1)), content, count=1)
             record_patch_status(c > 0, "PictureEffectPlus.smali: dynamic getAppTitle regex")
         with open(app_smali_path, 'w', encoding='utf-8') as f:
             f.write(content)
@@ -1408,6 +1527,10 @@ def patch_picture_quality_smali(pqc_path):
         content = content.replace(target_size, repl_size, 1)
         print("Successfully guarded empty string in PictureQualityController.setValue() Still_ImageSize restore")
 
+    record_patch_status("RicohHook;->filterQualityAvailability" in content, "PictureQualityController.smali: filterQualityAvailability()")
+    if "INH_FEATURE_CAM_PARAMID_JPEG_QUALITY" in content:
+        record_patch_status(False, "PictureQualityController.smali: neutralize INH_FEATURE_CAM_PARAMID_JPEG_QUALITY")
+
     with open(pqc_path, 'w', encoding='utf-8') as f:
         f.write(content)
 
@@ -1436,6 +1559,7 @@ def patch_base_picture_effect_controller_smali(pec_path):
     if target_wc in content:
         content = content.replace(target_wc, repl_wc, 1)
         print("Successfully patched PictureEffectController.createSupportedModeArray() to include watercolor on all HW versions")
+    record_patch_status(target_wc not in content, "PictureEffectController.smali: allow watercolor on all HW versions")
 
     with open(pec_path, 'w', encoding='utf-8') as f:
         f.write(content)
@@ -1447,6 +1571,7 @@ def run_cmd(cmd, cwd=None):
     return res.stdout
 
 def patch_apk(input_apk, output_apk, custom_key=None, keep_work_dir=False):
+    PATCH_FAILURES.clear()
     check_requirements()
 
     if not os.path.exists(input_apk):
@@ -1480,11 +1605,13 @@ def patch_apk(input_apk, output_apk, custom_key=None, keep_work_dir=False):
         if os.path.exists(bms_smali):
             patch_base_menu_service_smali(bms_smali)
         else:
-            print("Warning: BaseMenuService.smali not found, skipping menu service patch.")
+            record_patch_status(False, "BaseMenuService.smali file not found")
 
         layout_smali = os.path.join(work_dir, 'smali', 'com', 'sony', 'imaging', 'app', 'pictureeffectplus', 'shooting', 'layout', 'PictureEffectPlusOptionMenuLayout.smali')
         if os.path.exists(layout_smali):
             patch_option_menu_layout_smali(layout_smali)
+        else:
+            record_patch_status(False, "PictureEffectPlusOptionMenuLayout.smali file not found")
 
         stable_layout_smali = os.path.join(work_dir, 'smali', 'com', 'sony', 'imaging', 'app', 'pictureeffectplus', 'shooting', 'layout', 'PictureEffectPlusStableLayout.smali')
         if os.path.exists(stable_layout_smali):
@@ -1502,23 +1629,25 @@ def patch_apk(input_apk, output_apk, custom_key=None, keep_work_dir=False):
         if os.path.exists(ee_state_smali):
             patch_ee_state_smali(ee_state_smali)
         else:
-            print("Warning: PictureEffectEEState.smali not found, skipping EEState patch.")
+            record_patch_status(False, "PictureEffectEEState.smali file not found")
 
         fss_smali = os.path.join(work_dir, 'smali', 'com', 'sony', 'imaging', 'app', 'pictureeffectplus', 'shooting', 'PictureEffectPlusForceSettingState.smali')
         if os.path.exists(fss_smali):
             patch_force_setting_state_smali(fss_smali)
         else:
-            print("Warning: PictureEffectPlusForceSettingState.smali not found, skipping ForceSettingState patch.")
+            record_patch_status(False, "PictureEffectPlusForceSettingState.smali file not found")
 
         ec_smali = os.path.join(work_dir, 'smali', 'com', 'sony', 'imaging', 'app', 'pictureeffectplus', 'shooting', 'PictureEffectPlusExecutorCreator.smali')
         if os.path.exists(ec_smali):
             patch_executor_creator_smali(ec_smali)
         else:
-            print("Warning: PictureEffectPlusExecutorCreator.smali not found, skipping ExecutorCreator patch.")
+            record_patch_status(False, "PictureEffectPlusExecutorCreator.smali file not found")
 
         app_smali = os.path.join(work_dir, 'smali', 'com', 'sony', 'imaging', 'app', 'pictureeffectplus', 'PictureEffectPlus.smali')
         if os.path.exists(app_smali):
             patch_app_name_smali(app_smali)
+        else:
+            record_patch_status(False, "PictureEffectPlus.smali file not found")
 
         applog_smali = os.path.join(work_dir, 'smali', 'com', 'sony', 'imaging', 'app', 'pictureeffectplus', 'AppLog.smali')
         if os.path.exists(applog_smali):
@@ -1530,31 +1659,31 @@ def patch_apk(input_apk, output_apk, custom_key=None, keep_work_dir=False):
         if os.path.exists(app_root_smali):
             patch_app_root_smali(app_root_smali)
         else:
-            print("Warning: AppRoot.smali not found, skipping AppRoot patch.")
+            record_patch_status(False, "AppRoot.smali file not found")
 
         key_handler_smali = os.path.join(work_dir, 'smali', 'com', 'sony', 'imaging', 'app', 'pictureeffectplus', 'shooting', 'trigger', 'PictureEffectPlusS1OffEEStateKeyHandler.smali')
         if os.path.exists(key_handler_smali):
             patch_key_handler_smali(key_handler_smali)
         else:
-            print("Warning: PictureEffectPlusS1OffEEStateKeyHandler.smali not found, skipping key handler patch.")
+            record_patch_status(False, "PictureEffectPlusS1OffEEStateKeyHandler.smali file not found")
 
         key_converter_smali = os.path.join(work_dir, 'smali', 'com', 'sony', 'imaging', 'app', 'fw', 'KeyConverter.smali')
         if os.path.exists(key_converter_smali):
             patch_key_converter_smali(key_converter_smali)
         else:
-            print("Warning: KeyConverter.smali not found, skipping key converter patch.")
+            record_patch_status(False, "KeyConverter.smali file not found")
 
         pqc_smali = os.path.join(work_dir, 'smali', 'com', 'sony', 'imaging', 'app', 'base', 'shooting', 'camera', 'PictureQualityController.smali')
         if os.path.exists(pqc_smali):
             patch_picture_quality_smali(pqc_smali)
         else:
-            print("Warning: PictureQualityController.smali not found, skipping quality patch.")
+            record_patch_status(False, "PictureQualityController.smali file not found")
 
         pec_smali = os.path.join(work_dir, 'smali', 'com', 'sony', 'imaging', 'app', 'base', 'shooting', 'camera', 'PictureEffectController.smali')
         if os.path.exists(pec_smali):
             patch_base_picture_effect_controller_smali(pec_smali)
         else:
-            print("Warning: PictureEffectController.smali not found, skipping base picture effect patch.")
+            record_patch_status(False, "PictureEffectController.smali file not found")
 
         dmc_smali = os.path.join(target_hook_dir, 'PictureEffectPlusDriveModeController.smali')
         if os.path.exists(dmc_smali):

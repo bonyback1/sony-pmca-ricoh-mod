@@ -18,9 +18,9 @@ PRESETS_CONFIG = {
     'pop-color': {
         'name': 'Ricoh GR Positive Film (理光 GR 正片)',
         'matrix': np.array([
-            [991, 203, -170],
-            [-21, 1059, -14],
-            [48, 260, 716]
+            [960, 168, -104],
+            [-14, 1026, 12],
+            [0, 164, 860]
         ], dtype=np.float64),
         'curve_gen': gen_curve_pos,
         'wb': {'lb': 0, 'cc': 0}
@@ -28,19 +28,19 @@ PRESETS_CONFIG = {
     'retro-photo': {
         'name': 'Ricoh Negative Film (理光负片)',
         'matrix': np.array([
-            [848, -54, 230],
-            [169, 641, 214],
-            [66, 278, 680]
+            [967, -111, 168],
+            [116, 700, 208],
+            [0, 243, 781]
         ], dtype=np.float64),
         'curve_gen': gen_curve_neg,
-        'wb': {'lb': 2, 'cc': 0}
+        'wb': {'lb': 0, 'cc': 0}
     },
     'richtone-mono': {
         'name': 'High Contrast B&W (高对比黑白)',
         'matrix': np.array([
-            [276, 633, 115],
-            [276, 633, 115],
-            [276, 633, 115]
+            [383, 213, 428],
+            [383, 213, 428],
+            [383, 213, 428]
         ], dtype=np.float64),
         'curve_gen': gen_curve_hcbw,
         'wb': {'lb': 0, 'cc': 0}
@@ -58,12 +58,12 @@ PRESETS_CONFIG = {
     'watercolor': {
         'name': 'Leica Steve McCurry Kodachrome (麦凯瑞 Kodachrome)',
         'matrix': np.array([
-            [1118, -62, -32],
-            [-23, 1070, -23],
-            [-45, -29, 1098]
+            [1166, -97, -45],
+            [-27, 1079, -28],
+            [-65, -55, 1144]
         ], dtype=np.float64),
         'curve_gen': gen_curve_xpro,
-        'wb': {'lb': 0, 'cc': 0}
+        'wb': {'lb': 2, 'cc': -1}
     }
 }
 
@@ -95,13 +95,14 @@ def apply_gamma(rgb_val, gamma_table_1024):
 def apply_wb_shift(rgb_val, lb=0, cc=0):
     """
     Simulates Sony hardware white balance shift.
-    LB: Light Balance [-14, +14] (amber / blue axis, ~2.5% per step)
-    CC: Color Compensation [-14, +14] (green / magenta axis, ~2.0% per step)
+    LB: Light Balance [-14, +14] (LB > 0 = Amber, LB < 0 = Blue, ~2.5% per step)
+    CC: Color Compensation [-14, +14] (CC > 0 = Magenta, CC < 0 = Green, ~2.0% per step;
+        per Sony CustomWhiteBalanceConfLayout.smali)
     """
     arr = np.asarray(rgb_val, dtype=np.float64)
     r_gain = 1.0 + 0.025 * lb
     b_gain = 1.0 - 0.025 * lb
-    g_gain = 1.0 + 0.020 * cc
+    g_gain = 1.0 - 0.020 * cc
     
     gains = np.array([r_gain, g_gain, b_gain], dtype=np.float64)
     
@@ -124,24 +125,30 @@ def apply_matrix(rgb_val, matrix_q10):
 
 def simulate_pipeline(input_srgb, preset_key, custom_matrix=None, custom_gamma=None, custom_wb=None):
     """
-    Runs input sRGB values through full simulated camera ISP pipeline:
-    out = clip( M · (g(x) * WB_gains) )
+    Runs input sRGB values through the physical linear-light ISP pipeline:
+    out = gamma( linear_to_srgb( clip( M · (srgb_to_linear(x) * WB_gains) ) ) )
     """
     cfg = PRESETS_CONFIG.get(preset_key)
     if not cfg:
         raise ValueError(f"Unknown preset: {preset_key}")
-        
+
     wb_info = custom_wb if custom_wb is not None else cfg['wb']
     matrix = custom_matrix if custom_matrix is not None else cfg['matrix']
     gamma = custom_gamma if custom_gamma is not None else cfg['curve_gen']()
-    
-    # Stage 1: ExtendedGammaTable 1024-point tone mapping g(x)
-    post_gamma = apply_gamma(input_srgb, gamma)
-    
-    # Stage 2: Hardware White Balance Shift gains
-    post_wb = apply_wb_shift(post_gamma, lb=wb_info['lb'], cc=wb_info['cc'])
-    
-    # Stage 3: 3x3 RGB Fixed-Point Color Matrix M
-    out_srgb = apply_matrix(post_wb, matrix)
-    
+
+    # Convert sRGB [0..255] -> linear RGB [0..255]
+    linear_in = srgb_to_linear(np.clip(np.asarray(input_srgb, dtype=np.float64) / 255.0, 0.0, 1.0)) * 255.0
+
+    # Stage 1: Pre-ISP Hardware White Balance Shift gains (linear light)
+    post_wb = apply_wb_shift(linear_in, lb=wb_info['lb'], cc=wb_info['cc'])
+
+    # Stage 2: Linear-space 3x3 RGB Fixed-Point Color Matrix M
+    post_matrix = apply_matrix(post_wb, matrix)
+
+    # Encode back to sRGB [0..255] before applying 1024-point ExtendedGammaTable
+    srgb_mid = linear_to_srgb(np.clip(post_matrix / 255.0, 0.0, 1.0))
+
+    # Stage 3: ExtendedGammaTable 1024-point tone mapping g(x)
+    out_srgb = apply_gamma(srgb_mid, gamma)
+
     return out_srgb

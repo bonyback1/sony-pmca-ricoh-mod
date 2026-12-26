@@ -409,8 +409,14 @@ def check_universal_symbols(invocations: List[FrameworkInvocation], gen1_catalog
         methods1 = set(c1.get("methods", [])) if c1 and c1.get("exists") else set()
         methods2 = set(c2.get("methods", [])) if c2 and c2.get("exists") else set()
 
-        in_gen1 = any(inv.target_sig == m or m.startswith(inv.target_method + "(") for m in methods1)
-        in_gen2 = any(inv.target_sig == m or m.startswith(inv.target_method + "(") for m in methods2)
+        in_gen1 = any(
+            (m.startswith(inv.target_method + "(") if inv.is_reflected else inv.target_sig == m)
+            for m in methods1
+        )
+        in_gen2 = any(
+            (m.startswith(inv.target_method + "(") if inv.is_reflected else inv.target_sig == m)
+            for m in methods2
+        )
 
         if not in_gen1 and not in_gen2:
             violations.append(
@@ -438,13 +444,13 @@ def check_gen1_crash_hazards(invocations: List[FrameworkInvocation], gen1_catalo
         c1 = gen1_catalog.get("classes", {}).get(inv.target_class)
         c2 = gen2_catalog.get("classes", {}).get(inv.target_class)
 
-        # Match by full signature or method name
+        # Match by exact signature for direct bytecode calls; allow name prefix only for reflection lookups
         in_gen1 = c1 and c1.get("exists", False) and any(
-            inv.target_sig == m or m.startswith(inv.target_method + "(")
+            (m.startswith(inv.target_method + "(") if inv.is_reflected else inv.target_sig == m)
             for m in c1.get("methods", [])
         )
         in_gen2 = c2 and c2.get("exists", False) and any(
-            inv.target_sig == m or m.startswith(inv.target_method + "(")
+            (m.startswith(inv.target_method + "(") if inv.is_reflected else inv.target_sig == m)
             for m in c2.get("methods", [])
         )
 
@@ -520,29 +526,33 @@ def check_fragile_hal_protection(invocations: List[FrameworkInvocation]) -> Chec
 
 def check_dma_memory_safety(smali_dir: str, invocations: List[FrameworkInvocation]) -> CheckResult:
     """
-    Check 4: DMA Table Memory Safety Audit.
-    Ensures that any GammaTable allocation (createGammaTable) guarantees GammaTable.release() in a finally block.
+    Check 4: Per-method DMA Table Memory Safety Audit.
+    Ensures that every method allocating GammaTable (createGammaTable) also calls
+    GammaTable.release() within the same method lifecycle.
     """
     start_time = time.time()
     violations = []
-    creates_gamma = False
-    releases_gamma = False
+    method_creates: Dict[Tuple[str, str], List[int]] = {}
+    method_releases: Set[Tuple[str, str]] = set()
 
     for inv in invocations:
+        key = (inv.file_path, inv.method_name)
         if inv.target_method == "createGammaTable":
-            creates_gamma = True
+            method_creates.setdefault(key, []).append(inv.line_num)
         if inv.target_method == "release" and "GammaTable" in inv.target_class:
-            releases_gamma = True
+            method_releases.add(key)
 
-    if creates_gamma and not releases_gamma:
-        violations.append(
-            f"Directory '{smali_dir}' allocates native DMA lookup tables via createGammaTable() but never invokes GammaTable.release(). "
-            f"Risk of kernel DMA slab exhaustion."
-        )
+    for key, line_nums in method_creates.items():
+        if key not in method_releases:
+            fp, mname = key
+            violations.append(
+                f"{fp}:{line_nums[0]}: Method '{mname}' allocates native DMA lookup table via createGammaTable() "
+                f"without calling GammaTable.release() in the same method. Risk of kernel DMA slab exhaustion."
+            )
 
     dur = time.time() - start_time
     passed = len(violations) == 0
-    msg = "DMA GammaTable memory allocation and release lifecycle verified" if passed else "DMA table memory safety violation"
+    msg = "Per-method DMA GammaTable allocation and release lifecycle verified" if passed else f"{len(violations)} DMA table memory safety violation(s)"
     return CheckResult("DMA Memory Safety Audit", passed, dur, msg, violations)
 
 

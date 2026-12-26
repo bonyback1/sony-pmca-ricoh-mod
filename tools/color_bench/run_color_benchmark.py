@@ -167,8 +167,8 @@ def main():
                         help="Target preset to evaluate (default: all)")
     parser.add_argument("--optimize", action="store_true", default=False,
                         help="Run closed-loop constrained optimization for 3x3 matrix")
-    parser.add_argument("--html", action="store_true", default=True,
-                        help="Generate interactive HTML report (default: True)")
+    parser.add_argument("--html", action=argparse.BooleanOptionalAction, default=True,
+                        help="Generate interactive HTML report (use --no-html to disable; default: True)")
     parser.add_argument("--out-dir", default=os.path.join(os.path.dirname(__file__), "reports"),
                         help="Output directory for generated reports and charts")
     parser.add_argument("--image", default=None,

@@ -25,6 +25,27 @@ def find_openssl():
             return candidate
     return 'openssl'
 
+def wrap_manifest_line(line: str) -> bytes:
+    """Wrap a JAR manifest header line to <= 72 UTF-8 bytes with CRLF and single-space continuation."""
+    encoded = line.encode('utf-8')
+    if len(encoded) <= 72:
+        return encoded + b"\r\n"
+
+    chunks = []
+    cur = bytearray()
+    max_bytes = 72
+    for ch in line:
+        ch_bytes = ch.encode('utf-8')
+        if len(cur) + len(ch_bytes) > max_bytes:
+            chunks.append(bytes(cur))
+            cur = bytearray(b" ")
+            cur.extend(ch_bytes)
+        else:
+            cur.extend(ch_bytes)
+    if cur:
+        chunks.append(bytes(cur))
+    return b"\r\n".join(chunks) + b"\r\n"
+
 def ensure_pem(pem_path=None):
     if pem_path and os.path.exists(pem_path):
         return pem_path, False
@@ -50,14 +71,11 @@ def ensure_pem(pem_path=None):
         except Exception:
             pass
 
-    tmp_pem = tempfile.NamedTemporaryFile('w', suffix='.pem', delete=False)
-    tmp_pem_path = tmp_pem.name
-    tmp_pem.close()
-    
+    # Persist generated key at default_pem so future builds keep upgrade-compatible signatures
     cmd = [
-        openssl_bin, 'req', '-x509', '-newkey', 'rsa:2048',
-        '-keyout', tmp_pem_path,
-        '-out', tmp_pem_path,
+        openssl_bin, 'req', '-x509', '-newkey', 'rsa:2048', '-sha1',
+        '-keyout', default_pem,
+        '-out', default_pem,
         '-days', '10000',
         '-nodes',
         '-subj', '/CN=SonyPMCADebug/O=Community/C=US'
@@ -65,7 +83,7 @@ def ensure_pem(pem_path=None):
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError(f"Failed to generate debug certificate via OpenSSL: {res.stderr}")
-    return tmp_pem_path, True
+    return default_pem, False
 
 def sign_apk(input_apk_path, output_apk_path, pem_path=None):
     if not os.path.exists(input_apk_path):
@@ -78,18 +96,18 @@ def sign_apk(input_apk_path, output_apk_path, pem_path=None):
     print(f"Using certificate: {'[Auto-generated Debug PEM]' if is_temp_pem else actual_pem}")
     
     try:
-        # 1. Read input APK entries (excluding META-INF)
+        # 1. Read input APK entries (excluding META-INF and directory entries)
         entries = {}
         with zipfile.ZipFile(input_apk_path, 'r') as zin:
             for item in zin.infolist():
-                if item.filename.startswith('META-INF/'):
+                if item.filename.startswith('META-INF/') or item.is_dir() or item.filename.endswith('/'):
                     continue
                 entries[item.filename] = (item, zin.read(item.filename))
                 
-        # 2. Build MANIFEST.MF
+        # 2. Build MANIFEST.MF (lines wrapped <= 72 UTF-8 bytes per JAR specification)
         manifest_lines = [
-            b"Manifest-Version: 1.0\r\n",
-            b"Created-By: 1.0 (Android Signer)\r\n",
+            wrap_manifest_line("Manifest-Version: 1.0"),
+            wrap_manifest_line("Created-By: 1.0 (Android Signer)"),
             b"\r\n"
         ]
         
@@ -98,25 +116,25 @@ def sign_apk(input_apk_path, output_apk_path, pem_path=None):
         for name in sorted(entries.keys()):
             _, data = entries[name]
             sha1 = base64.b64encode(hashlib.sha1(data).digest()).decode('ascii')
-            section = f"Name: {name}\r\nSHA1-Digest: {sha1}\r\n\r\n".encode('utf-8')
+            section = wrap_manifest_line(f"Name: {name}") + wrap_manifest_line(f"SHA1-Digest: {sha1}") + b"\r\n"
             manifest_sections[name] = section
             manifest_lines.append(section)
             
         manifest_bytes = b"".join(manifest_lines)
         
-        # 3. Build CERT.SF
+        # 3. Build CERT.SF (lines wrapped <= 72 UTF-8 bytes per JAR specification)
         manifest_sha1 = base64.b64encode(hashlib.sha1(manifest_bytes).digest()).decode('ascii')
         sf_lines = [
-            b"Signature-Version: 1.0\r\n",
-            b"Created-By: 1.0 (Android Signer)\r\n",
-            f"SHA1-Digest-Manifest: {manifest_sha1}\r\n".encode('ascii'),
+            wrap_manifest_line("Signature-Version: 1.0"),
+            wrap_manifest_line("Created-By: 1.0 (Android Signer)"),
+            wrap_manifest_line(f"SHA1-Digest-Manifest: {manifest_sha1}"),
             b"\r\n"
         ]
         
         for name in sorted(entries.keys()):
             sec_bytes = manifest_sections[name]
             sec_sha1 = base64.b64encode(hashlib.sha1(sec_bytes).digest()).decode('ascii')
-            sf_section = f"Name: {name}\r\nSHA1-Digest: {sec_sha1}\r\n\r\n".encode('utf-8')
+            sf_section = wrap_manifest_line(f"Name: {name}") + wrap_manifest_line(f"SHA1-Digest: {sec_sha1}") + b"\r\n"
             sf_lines.append(sf_section)
             
         sf_bytes = b"".join(sf_lines)

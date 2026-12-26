@@ -48,8 +48,12 @@ def gen_curve_neg():
     return make_filmic_curve(slope=1.08, toe_lift=36, shoulder_max=985, center=0.50, ev_offset=0.33)
 
 def gen_curve_hcbw():
-    # Ricoh High Contrast B&W: punchy contrast (slope=1.85), deep rich blacks preserving dark textures
-    return make_filmic_curve(slope=1.85, toe_lift=0, shoulder_max=1023, center=0.50, ev_offset=0.0)
+    # Decomposed directly from authentic GR3-HiBW Plady.cube
+    cube_path = os.path.join(os.path.dirname(__file__), "..", "GR3-HiBW Plady.cube")
+    if os.path.exists(cube_path):
+        from tools.color_bench.decompose_cube import decompose_cube
+        return decompose_cube(cube_path)["gamma_1024"]
+    return make_filmic_curve(slope=2.20, toe_lift=0, shoulder_max=1023, center=0.50, ev_offset=0.0)
 
 def gen_curve_daido():
     # Moriyama Daido: gritty, high-contrast graphic street B&W (slope=2.38), -0.33 EV baked in
@@ -87,6 +91,7 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
 .field private static final TAG:Ljava/lang/String; = "RicohHook"
 
 .field private static sIsRicohActive:Z
+.field public static sShouldKillProcessOnDestroy:Z
 .field private static sAppliedPreset:Ljava/lang/String;
 .field private static sAppliedCameraHash:I
 .field private static sCachedLocale:Ljava/util/Locale;
@@ -130,6 +135,7 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
 
     const/4 v0, 0x0
     sput-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sIsRicohActive:Z
+    sput-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sShouldKillProcessOnDestroy:Z
     sput-object v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sAppliedPreset:Ljava/lang/String;
     sput v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sAppliedCameraHash:I
     sput-object v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sCachedLocale:Ljava/util/Locale;
@@ -164,17 +170,17 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
 
     const/16 v0, 0x9
 
-    # 1. Positive Film Matrix (991, 203, -170, -21, 1059, -14, 48, 260, 716)
+    # 1. Positive Film Matrix (960, 168, -104, -14, 1026, 12, 0, 164, 860)
     new-array v1, v0, [I
     fill-array-data v1, :array_pos_matrix
     sput-object v1, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sPositiveFilmMatrix:[I
 
-    # 2. Negative Film Matrix (848, -54, 230, 169, 641, 214, 66, 278, 680)
+    # 2. Negative Film Matrix (967, -111, 168, 116, 700, 208, 0, 243, 781)
     new-array v1, v0, [I
     fill-array-data v1, :array_neg_matrix
     sput-object v1, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sNegativeFilmMatrix:[I
 
-    # 3. High Contrast B&W Matrix
+    # 3. High Contrast B&W Matrix (383, 213, 428) - GR3-HiBW Plady.cube
     new-array v1, v0, [I
     fill-array-data v1, :array_hcbw_matrix
     sput-object v1, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sHighContrastBwMatrix:[I
@@ -184,7 +190,7 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
     fill-array-data v1, :array_daido_matrix
     sput-object v1, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sMoriyamaMatrix:[I
 
-    # 5. Leica Steve McCurry Matrix (1118, -62, -32, -23, 1070, -23, -45, -29, 1098)
+    # 5. Leica Steve McCurry Matrix (1166, -97, -45, -27, 1079, -28, -65, -55, 1144)
     new-array v1, v0, [I
     fill-array-data v1, :array_xpro_matrix
     sput-object v1, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sCrossProcessMatrix:[I
@@ -198,41 +204,41 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
 
     :array_pos_matrix
     .array-data 4
-        0x3df
-        0xcb
-        -0xaa
-        -0x15
-        0x423
+        0x3c0
+        0xa8
+        -0x68
         -0xe
-        0x30
-        0x104
-        0x2cc
+        0x402
+        0xc
+        0x0
+        0xa4
+        0x35c
     .end array-data
 
     :array_neg_matrix
     .array-data 4
-        0x350
-        -0x36
-        0xe6
-        0xa9
-        0x281
-        0xd6
-        0x42
-        0x116
-        0x2a8
+        0x3c7
+        -0x6f
+        0xa8
+        0x74
+        0x2bc
+        0xd0
+        0x0
+        0xf3
+        0x30d
     .end array-data
 
     :array_hcbw_matrix
     .array-data 4
-        0x114
-        0x279
-        0x73
-        0x114
-        0x279
-        0x73
-        0x114
-        0x279
-        0x73
+        0x17f
+        0xd5
+        0x1ac
+        0x17f
+        0xd5
+        0x1ac
+        0x17f
+        0xd5
+        0x1ac
     .end array-data
 
     :array_daido_matrix
@@ -250,15 +256,15 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
 
     :array_xpro_matrix
     .array-data 4
-        0x45e
-        -0x3e
-        -0x20
-        -0x17
-        0x42e
-        -0x17
+        0x48e
+        -0x61
         -0x2d
-        -0x1d
-        0x44a
+        -0x1b
+        0x437
+        -0x1c
+        -0x41
+        -0x37
+        0x478
     .end array-data
 
     :array_id_matrix
@@ -542,7 +548,7 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
     invoke-virtual {{v0, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
     move-result v0
     if-eqz v0, :cond_xpro
-    const/4 v0, 0x2
+    const/4 v0, 0x0
     return v0
 
     :cond_xpro
@@ -550,7 +556,7 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
     invoke-virtual {{v0, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
     move-result v0
     if-eqz v0, :cond_zero
-    const/4 v0, 0x0
+    const/4 v0, 0x2
     return v0
 
     :cond_zero
@@ -581,7 +587,7 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
     invoke-virtual {{v0, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
     move-result v0
     if-eqz v0, :cond_zero
-    const/4 v0, 0x0
+    const/4 v0, -0x1
     return v0
 
     :cond_zero
@@ -589,8 +595,17 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
     return v0
 .end method
 
+.method public static invalidateApplyCache()V
+    .locals 1
+
+    const/4 v0, 0x0
+    sput-object v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sAppliedPreset:Ljava/lang/String;
+    sput v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sAppliedCameraHash:I
+    return-void
+.end method
+
 .method public static applyHook(Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;Landroid/util/Pair;Ljava/lang/String;)Z
-    .locals 6
+    .locals 7
     .annotation system Ldalvik/annotation/Signature;
         value = {{
             "(",
@@ -648,10 +663,46 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
     move-result v1
     if-ne v1, v2, :cond_not_cached
 
+    # Guard against WB desync when user changes WB mode/shift inside app menu
+    :try_start_fp_wb
+    invoke-static {{p0}}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->getCameraSetting(Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/PictureEffectPlusController;)Lcom/sony/imaging/app/base/shooting/camera/CameraSetting;
+    move-result-object v1
+    if-eqz v1, :cond_fp_wb_ok
+
+    invoke-virtual {{v1}}, Lcom/sony/imaging/app/base/shooting/camera/CameraSetting;->getParameters()Landroid/util/Pair;
+    move-result-object v1
+    if-eqz v1, :cond_fp_wb_ok
+
+    iget-object v1, v1, Landroid/util/Pair;->second:Ljava/lang/Object;
+    check-cast v1, Lcom/sony/scalar/hardware/CameraEx$ParametersModifier;
+    if-eqz v1, :cond_fp_wb_ok
+
+    invoke-virtual {{v1}}, Lcom/sony/scalar/hardware/CameraEx$ParametersModifier;->getLightBalanceForWhiteBalance()I
+    move-result v2
+    invoke-static {{p2}}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->getWhitebalanceShiftLB(Ljava/lang/String;)I
+    move-result v4
+    if-eq v2, v4, :cond_fp_check_cc
+    goto :cond_not_cached
+
+    :cond_fp_check_cc
+    invoke-virtual {{v1}}, Lcom/sony/scalar/hardware/CameraEx$ParametersModifier;->getColorCompensationForWhiteBalance()I
+    move-result v2
+    invoke-static {{p2}}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->getWhitebalanceShiftCC(Ljava/lang/String;)I
+    move-result v4
+    if-eq v2, v4, :cond_fp_wb_ok
+    goto :cond_not_cached
+    :try_end_fp_wb
+    .catch Ljava/lang/Throwable; {{:try_start_fp_wb .. :try_end_fp_wb}} :catch_fp_wb
+
+    :catch_fp_wb
+    move-exception v1
+
+    :cond_fp_wb_ok
     const/4 v0, 0x1
     return v0
 
     :cond_not_cached
+    const/4 v6, 0x0
     # Safe logging
     new-instance v1, Ljava/lang/StringBuilder;
     invoke-direct {{v1}}, Ljava/lang/StringBuilder;-><init>()V
@@ -921,6 +972,7 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
 
     :catch_commit
     move-exception v4
+    const/4 v6, 0x1
     const-string v4, "RicohHook"
     const-string v5, "setParameters failed on hardware commit"
     invoke-static {{v4, v5}}, Landroid/util/Log;->w(Ljava/lang/String;Ljava/lang/String;)I
@@ -962,6 +1014,7 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
 
     :catchall_gt
     move-exception v4
+    const/4 v6, 0x1
     :try_start_catch_rel
     invoke-virtual {{v3}}, Lcom/sony/scalar/hardware/CameraEx$GammaTable;->release()V
     :try_end_catch_rel
@@ -984,27 +1037,33 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
     invoke-static {{v4, v5}}, Landroid/util/Log;->w(Ljava/lang/String;Ljava/lang/String;)I
 
     :goto_gamma_all_done
+    if-nez v6, :cond_cache_clear
     if-eqz v2, :cond_cache_clear
 
     invoke-static {{v2}}, Ljava/lang/System;->identityHashCode(Ljava/lang/Object;)I
     move-result v3
     sput v3, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sAppliedCameraHash:I
     sput-object p2, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sAppliedPreset:Ljava/lang/String;
-    goto :goto_cache_done
-
-    :cond_cache_clear
-    const/4 v3, 0x0
-    sput-object v3, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sAppliedPreset:Ljava/lang/String;
-    sput v3, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sAppliedCameraHash:I
-
-    :goto_cache_done
     sput-object p2, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sActivePreset:Ljava/lang/String;
     const/4 v2, 0x1
     sput-boolean v2, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sIsRicohActive:Z
     const-string v2, "RicohHook"
     const-string v3, "Ricoh preset applied successfully."
     invoke-static {{v2, v3}}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+    goto :goto_apply_return
 
+    :cond_cache_clear
+    const/4 v3, 0x0
+    sput-object v3, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sAppliedPreset:Ljava/lang/String;
+    sput v3, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sAppliedCameraHash:I
+    sput-object p2, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sActivePreset:Ljava/lang/String;
+    const/4 v2, 0x1
+    sput-boolean v2, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sIsRicohActive:Z
+    const-string v2, "RicohHook"
+    const-string v3, "Ricoh preset commit partially failed; cache cleared for retry."
+    invoke-static {{v2, v3}}, Landroid/util/Log;->w(Ljava/lang/String;Ljava/lang/String;)I
+
+    :goto_apply_return
     const/4 v0, 0x1
     return v0
 .end method
@@ -1598,8 +1657,140 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
 .end method
 
 .method public static filterQualityAvailability(Ljava/lang/String;Z)Z
-    .locals 1
+    .locals 2
+    .param p0, "mode"    # Ljava/lang/String;
+    .param p1, "origAvailable"    # Z
 
+    if-eqz p1, :cond_fq_check_active
+    const/4 v0, 0x1
+    return v0
+
+    :cond_fq_check_active
+    sget-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sIsRicohActive:Z
+    if-nez v0, :cond_fq_check_mode
+    const/4 v0, 0x0
+    return v0
+
+    :cond_fq_check_mode
+    if-nez p0, :cond_fq_match
+    const/4 v0, 0x0
+    return v0
+
+    :cond_fq_match
+    const-string v1, "raw"
+    invoke-virtual {{v1, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    if-eqz v0, :cond_fq_rj
+    const/4 v0, 0x1
+    return v0
+
+    :cond_fq_rj
+    const-string v1, "rawjpeg"
+    invoke-virtual {{v1, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    if-eqz v0, :cond_fq_jf
+    const/4 v0, 0x1
+    return v0
+
+    :cond_fq_jf
+    const-string v1, "jpegfine"
+    invoke-virtual {{v1, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    if-eqz v0, :cond_fq_js
+    const/4 v0, 0x1
+    return v0
+
+    :cond_fq_js
+    const-string v1, "jpegstandard"
+    invoke-virtual {{v1, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    if-eqz v0, :cond_fq_je
+    const/4 v0, 0x1
+    return v0
+
+    :cond_fq_je
+    const-string v1, "jpegextrafine"
+    invoke-virtual {{v1, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    return v0
+.end method
+
+.method public static isFilterAvailable(Ljava/lang/String;Z)Z
+    .locals 2
+    .param p0, "tag"    # Ljava/lang/String;
+    .param p1, "origAvailable"    # Z
+
+    if-eqz p1, :cond_ifa_chk_active
+    const/4 v0, 0x1
+    return v0
+
+    :cond_ifa_chk_active
+    sget-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sIsRicohActive:Z
+    if-eqz v0, :cond_ifa_chk_preset
+    const/4 v0, 0x1
+    return v0
+
+    :cond_ifa_chk_preset
+    invoke-static {{p0}}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->isRicohPreset(Ljava/lang/String;)Z
+    move-result v0
+    if-eqz v0, :cond_ifa_chk_top
+    const/4 v0, 0x1
+    return v0
+
+    :cond_ifa_chk_top
+    const-string v1, "ApplicationTop"
+    invoke-virtual {{v1, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    if-eqz v0, :cond_ifa_chk_pe
+    const/4 v0, 0x1
+    return v0
+
+    :cond_ifa_chk_pe
+    const-string v1, "PictureEffect"
+    invoke-virtual {{v1, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    return v0
+.end method
+
+.method public static isSceneFactorUnavailable(Ljava/lang/String;Z)Z
+    .locals 2
+    .param p0, "tag"    # Ljava/lang/String;
+    .param p1, "origUnavailable"    # Z
+
+    if-nez p1, :cond_isu_chk_active
+    const/4 v0, 0x0
+    return v0
+
+    :cond_isu_chk_active
+    sget-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sIsRicohActive:Z
+    if-eqz v0, :cond_isu_chk_preset
+    const/4 v0, 0x0
+    return v0
+
+    :cond_isu_chk_preset
+    invoke-static {{p0}}, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->isRicohPreset(Ljava/lang/String;)Z
+    move-result v0
+    if-eqz v0, :cond_isu_chk_top
+    const/4 v0, 0x0
+    return v0
+
+    :cond_isu_chk_top
+    const-string v1, "ApplicationTop"
+    invoke-virtual {{v1, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    if-eqz v0, :cond_isu_chk_pe
+    const/4 v0, 0x0
+    return v0
+
+    :cond_isu_chk_pe
+    const-string v1, "PictureEffect"
+    invoke-virtual {{v1, p0}}, Ljava/lang/String;->equals(Ljava/lang/Object;)Z
+    move-result v0
+    if-eqz v0, :cond_isu_ret_true
+    const/4 v0, 0x0
+    return v0
+
+    :cond_isu_ret_true
     const/4 v0, 0x1
     return v0
 .end method
@@ -1942,6 +2133,72 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
     move-exception v7
 
     :cond_bp_mat_done
+    # Temporarily restore backed-up Creative Style, Tone, DRO, and HDR without clearing backup flags
+    sget-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sHasSavedOriginalColorMode:Z
+    if-eqz v0, :cond_bp_cm_done
+
+    :try_start_bp_cm
+    sget-object v5, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sOriginalColorMode:Ljava/lang/String;
+    if-eqz v5, :cond_bp_cm_done
+    invoke-virtual {{v4, v5}}, Lcom/sony/scalar/hardware/CameraEx$ParametersModifier;->setColorMode(Ljava/lang/String;)V
+    :try_end_bp_cm
+    .catch Ljava/lang/Throwable; {{:try_start_bp_cm .. :try_end_bp_cm}} :catch_bp_cm
+    goto :cond_bp_cm_done
+
+    :catch_bp_cm
+    move-exception v7
+
+    :cond_bp_cm_done
+    sget-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sHasSavedOriginalTone:Z
+    if-eqz v0, :cond_bp_tone_done
+
+    :try_start_bp_tone
+    sget v5, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sOriginalContrast:I
+    invoke-virtual {{v4, v5}}, Lcom/sony/scalar/hardware/CameraEx$ParametersModifier;->setContrast(I)V
+
+    sget v5, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sOriginalSaturation:I
+    invoke-virtual {{v4, v5}}, Lcom/sony/scalar/hardware/CameraEx$ParametersModifier;->setSaturation(I)V
+
+    sget v5, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sOriginalSharpness:I
+    invoke-virtual {{v4, v5}}, Lcom/sony/scalar/hardware/CameraEx$ParametersModifier;->setSharpness(I)V
+    :try_end_bp_tone
+    .catch Ljava/lang/Throwable; {{:try_start_bp_tone .. :try_end_bp_tone}} :catch_bp_tone
+    goto :cond_bp_tone_done
+
+    :catch_bp_tone
+    move-exception v7
+
+    :cond_bp_tone_done
+    sget-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sHasSavedOriginalDRO:Z
+    if-eqz v0, :cond_bp_dro_done
+
+    :try_start_bp_dro
+    sget-object v5, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sOriginalDRO:Ljava/lang/String;
+    if-eqz v5, :cond_bp_dro_done
+    invoke-virtual {{v4, v5}}, Lcom/sony/scalar/hardware/CameraEx$ParametersModifier;->setDROMode(Ljava/lang/String;)V
+    :try_end_bp_dro
+    .catch Ljava/lang/Throwable; {{:try_start_bp_dro .. :try_end_bp_dro}} :catch_bp_dro
+    goto :cond_bp_dro_done
+
+    :catch_bp_dro
+    move-exception v7
+
+    :cond_bp_dro_done
+    sget-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sHasSavedOriginalHDR:Z
+    if-eqz v0, :cond_bp_hdr_done
+
+    :try_start_bp_hdr
+    sget-object v5, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sOriginalHDR:Ljava/lang/String;
+    if-eqz v5, :cond_bp_hdr_done
+    invoke-virtual {{v4, v5}}, Lcom/sony/scalar/hardware/CameraEx$ParametersModifier;->setHDRMode(Ljava/lang/String;)V
+    :try_end_bp_hdr
+    .catch Ljava/lang/Throwable; {{:try_start_bp_hdr .. :try_end_bp_hdr}} :catch_bp_hdr
+    goto :cond_bp_hdr_done
+
+    :catch_bp_hdr
+    move-exception v7
+
+    :cond_bp_hdr_done
     :try_start_bp_wb
     sget-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sHasSavedOriginalWB:Z
     if-eqz v0, :cond_bp_wb_zero
@@ -2023,6 +2280,16 @@ smali_content = f'''.class public Lcom/sony/imaging/app/pictureeffectplus/shooti
     .param p0, "event"    # Landroid/view/KeyEvent;
     .param p1, "pressed"    # Z
 
+    sget-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sIsRicohActive:Z
+    if-nez v0, :cond_hsc_check_repeat
+
+    sget-boolean v0, Lcom/sony/imaging/app/pictureeffectplus/shooting/camera/RicohHook;->sBypassOriginal:Z
+    if-nez v0, :cond_hsc_check_repeat
+
+    const/4 v0, 0x0
+    return v0
+
+    :cond_hsc_check_repeat
     if-eqz p1, :cond_hsc_apply
     if-eqz p0, :cond_hsc_apply
     invoke-virtual {{p0}}, Landroid/view/KeyEvent;->getRepeatCount()I

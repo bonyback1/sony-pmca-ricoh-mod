@@ -70,9 +70,9 @@ SCAN_S2 = 0x206           # Shutter S2 (full-press)
 SCAN_MOVIE = 0x203        # Movie Rec button
 SCAN_MOVIE2 = 0x27d       # Secondary Movie Rec
 SCAN_PLAYBACK = 0xcf      # Playback button
-SCAN_CUSTOM1 = 0x26e      # Custom 1 button
-SCAN_CUSTOM2 = 0x26f      # Custom 2 button
-SCAN_TRASH = 0x24c        # Delete / C3 button
+SCAN_CUSTOM1 = 0x24c      # Custom 1 button (AppRoot$USER_KEYCODE.CUSTOM)
+SCAN_CUSTOM2 = 0x26f      # Custom 2 button (AppRoot$USER_KEYCODE.CUSTOM2)
+SCAN_TRASH = 0x253        # Delete / Trash button (AppRoot$USER_KEYCODE.DELETE, shared with C2 on A6300/A6000)
 
 PRESET_COUNT = 5  # Standard Ricoh filter preset count
 
@@ -320,8 +320,8 @@ def check_rx_compact_lens_ring_profile() -> CheckResult:
 
     dur = time.time() - start_time
     passed = len(violations) == 0
-    msg = "RX Compact lens control ring and FuncRing event dispatch verified" if passed else f"{len(violations)} lens ring violations found"
-    return CheckResult("RX Compact Lens Ring Navigation Audit", passed, dur, msg, violations)
+    msg = "Simulated RX Compact lens control ring (model-only; NOT overridden in PictureEffectPlusOptionMenuLayout bytecode)" if passed else f"{len(violations)} lens ring violations found"
+    return CheckResult("RX Compact Lens Ring Navigation (Simulation Only)", passed, dur, msg, violations)
 
 
 def check_touch_only_profile(smali_dir: Optional[str] = None) -> CheckResult:
@@ -359,13 +359,23 @@ def check_touch_only_profile(smali_dir: Optional[str] = None) -> CheckResult:
 
 def check_center_button_bypass_and_preservation(smali_dir: Optional[str] = None) -> CheckResult:
     """
-    Profile 5: Center Button scanCode 0xe8 bypass regex on Gen 1 (v10) & Gen 2 (v11),
-    and verification that camera controls (Shutter, Movie, Playback, Custom) are strictly preserved.
+    Profile 5: Verifies the ACTUAL tools/patch_apk.py KEY_CONVERTER_PATCH_REGEX against Gen 1 (v10)
+    & Gen 2 (v11), audits real patched KeyConverter/OptionMenuLayout/KeyHandler smali when available,
+    and verifies camera controls (Shutter, Movie, Playback, Custom) are preserved.
     """
     start_time = time.time()
     violations = []
 
-    # 1. Regex compatibility test against Gen 1 and Gen 2 KeyConverter patterns
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    try:
+        from tools.patch_apk import KEY_CONVERTER_PATCH_REGEX
+        pat = KEY_CONVERTER_PATCH_REGEX
+    except Exception as e:
+        violations.append(f"Failed to import KEY_CONVERTER_PATCH_REGEX from tools/patch_apk.py: {e}")
+        return CheckResult("Center Button 0xe8 Bypass & Key Preservation Audit", False, time.time() - start_time, "Import failed", violations)
+
     gen1_smali_snippet = """
     iget-object v10, p0, Lcom/sony/imaging/app/fw/KeyConverter;->mCustomKeyMgr:Lcom/sony/imaging/app/fw/ICustomKeyMgr;
     invoke-interface {v10, v2}, Lcom/sony/imaging/app/fw/ICustomKeyMgr;->get(I)Lcom/sony/imaging/app/fw/ICustomKey;
@@ -378,31 +388,15 @@ def check_center_button_bypass_and_preservation(smali_dir: Optional[str] = None)
     move-result-object v7
     """
 
-    pat = r'invoke-interface\s*\{\s*([vp]\d+)\s*,\s*([vp]\d+)\s*\}\s*,\s*Lcom/sony/imaging/app/fw/ICustomKeyMgr;->get\(I\)Lcom/sony/imaging/app/fw/ICustomKey;\s*move-result-object\s+([vp]\d+)'
-
     m1 = re.search(pat, gen1_smali_snippet)
-    if not m1 or m1.group(1) != "v10" or m1.group(2) != "v2" or m1.group(3) != "v7":
-        violations.append(f"KeyConverter regex failed to match PMCA Gen 1 pattern (v10, v2, v7): {m1}")
+    if not m1 or m1.group(2) != "v10" or m1.group(3) != "v2" or m1.group(4) != "v7":
+        violations.append(f"Actual patch_apk.py regex failed to match PMCA Gen 1 pattern (v10, v2, v7): {m1}")
 
     m2 = re.search(pat, gen2_smali_snippet)
-    if not m2 or m2.group(1) != "v11" or m2.group(2) != "v2" or m2.group(3) != "v7":
-        violations.append(f"KeyConverter regex failed to match PMCA Gen 2 pattern (v11, v2, v7): {m2}")
+    if not m2 or m2.group(2) != "v11" or m2.group(3) != "v2" or m2.group(4) != "v7":
+        violations.append(f"Actual patch_apk.py regex failed to match PMCA Gen 2 pattern (v11, v2, v7): {m2}")
 
-    # 2. Register permutation safety audit across all 4096 combinations (v0..v15)
-    for mgr_idx in range(16):
-        for code_idx in range(16):
-            for res_idx in range(16):
-                vm, vc, vr = f"v{mgr_idx}", f"v{code_idx}", f"v{res_idx}"
-                if vm != vr and vm != vc:
-                    scratch = vm
-                else:
-                    candidates = [f"v{i}" for i in range(16) if f"v{i}" not in (vr, vc)]
-                    scratch = candidates[0]
-                if scratch in (vr, vc):
-                    violations.append(f"Scratch collision in permutation ({vm}, {vc}, {vr}): scratch={scratch}")
-                    break
-
-    # 3. If smali directory is provided and contains KeyConverter.smali, audit against actual file
+    # Audit real patched Smali files when smali_dir is from a decompiled APK
     if smali_dir and os.path.isdir(smali_dir):
         for root, _, files in os.walk(smali_dir):
             if "KeyConverter.smali" in files:
@@ -410,33 +404,65 @@ def check_center_button_bypass_and_preservation(smali_dir: Optional[str] = None)
                 try:
                     with open(kc_path, "r", encoding="utf-8") as f:
                         kc_content = f.read()
-                    m_kc = re.search(pat, kc_content)
-                    if not m_kc:
-                        violations.append(f"KeyConverter.smali at {kc_path} does not match 0xe8 patch regex pattern.")
+                    if ":cond_ricoh_not_center" not in kc_content and not re.search(pat, kc_content):
+                        violations.append(f"KeyConverter.smali at {kc_path} neither patched nor matches KEY_CONVERTER_PATCH_REGEX.")
                 except Exception as e:
                     violations.append(f"Failed to read {kc_path}: {e}")
+            if "PictureEffectPlusOptionMenuLayout.smali" in files:
+                oml_path = os.path.join(root, "PictureEffectPlusOptionMenuLayout.smali")
+                with open(oml_path, "r", encoding="utf-8") as f:
+                    oml = f.read()
+                for req_method in (
+                    "pushedLeftKey()I", "pushedRightKey()I",
+                    "turnedMainDialNext()I", "turnedMainDialPrev()I",
+                    "turnedSubDialNext()I", "turnedSubDialPrev()I",
+                    "onDeleteKeyPushed(Landroid/view/KeyEvent;)I",
+                    "onCustom2KeyPushed(Landroid/view/KeyEvent;)I",
+                ):
+                    if f".method public {req_method}" not in oml:
+                        violations.append(f"OptionMenuLayout missing required ergonomics override '{req_method}'")
+                # pushedUpKey() / pushedDownKey() are inherited from SpecialScreenMenuLayout
+                ssml_path = os.path.join(smali_dir, "com", "sony", "imaging", "app", "base", "menu", "layout", "SpecialScreenMenuLayout.smali")
+                up_down_src = oml
+                if os.path.exists(ssml_path):
+                    with open(ssml_path, "r", encoding="utf-8") as sf:
+                        up_down_src = oml + "\n" + sf.read()
+                for inh_method in ("pushedUpKey()I", "pushedDownKey()I"):
+                    if f".method public {inh_method}" not in up_down_src:
+                        violations.append(f"Neither OptionMenuLayout nor SpecialScreenMenuLayout defines '{inh_method}'")
+                pmk = re.search(r'\.method public pushedMenuKey\(\)I[\s\S]*?\.end method', oml)
+                if pmk and "closeMenuLayout(Landroid/os/Bundle;)V" not in pmk.group(0):
+                    violations.append("OptionMenuLayout.pushedMenuKey() does not invoke closeMenuLayout(Bundle)!")
+            if "PictureEffectPlusS1OffEEStateKeyHandler.smali" in files:
+                kh_path = os.path.join(root, "PictureEffectPlusS1OffEEStateKeyHandler.smali")
+                with open(kh_path, "r", encoding="utf-8") as f:
+                    kh = f.read()
+                for req_m in ("onDeleteKeyPushed", "onCustom2KeyPushed"):
+                    mm = re.search(rf'\.method public {req_m}\(Landroid/view/KeyEvent;\)I[\s\S]*?\.end method', kh)
+                    if not mm:
+                        violations.append(f"KeyHandler missing '{req_m}'")
+                    elif f"invoke-super {{p0, p1}}, Lcom/sony/imaging/app/base/shooting/trigger/S1OffEEStateKeyHandler;->{req_m}(Landroid/view/KeyEvent;)I" not in mm.group(0):
+                        violations.append(f"KeyHandler.{req_m}() does not delegate to super when Ricoh is inactive!")
 
-    # 4. KeyConverter simulation with customized center button
+    # KeyConverter simulation with customized center button
     custom_map = {
-        SCAN_CENTER: "FocusMagnifier",   # User assigned Focus Magnifier to center button
+        SCAN_CENTER: "FocusMagnifier",
         SCAN_CUSTOM1: "ISO",
         SCAN_CUSTOM2: "Whitebalance",
     }
     converter = SimulatedKeyConverter(custom_map)
 
-    # When 0xe8 is pressed, bypass must nullify key -> dispatch pushedCenterKey
     action, custom_fn = converter.apply(SCAN_CENTER)
     if action != "pushedCenterKey" or custom_fn is not None:
         violations.append(f"Center button bypass failed: expected 'pushedCenterKey', got action={action}, fn={custom_fn}")
 
-    # 5. Preservation of critical camera hardware keys (must NOT be bypassed)
     PRESERVED_KEYS = [
         (SCAN_S1, "pushedS1Key"),
         (SCAN_S2, "pushedS2Key"),
         (SCAN_MOVIE, "pushedMovieRecKey"),
         (SCAN_MOVIE2, "pushedMovieRecKey"),
         (SCAN_PLAYBACK, "pushedPlayKey"),
-        (SCAN_CUSTOM1, "CustomFunction"),  # Custom key retains user assignment
+        (SCAN_CUSTOM1, "CustomFunction"),
         (SCAN_CUSTOM2, "CustomFunction"),
         (SCAN_TRASH, "pushedDeleteKey"),
     ]
@@ -450,7 +476,7 @@ def check_center_button_bypass_and_preservation(smali_dir: Optional[str] = None)
 
     dur = time.time() - start_time
     passed = len(violations) == 0
-    msg = "Center button 0xe8 bypass regex verified across Gen 1 & Gen 2; Shutter/Movie/Playback/Custom keys preserved" if passed else f"{len(violations)} key preservation violations found"
+    msg = "Actual patch_apk.py regex verified (Gen 1 v10 & Gen 2 v11), real Smali ergonomics & key delegation audited" if passed else f"{len(violations)} key preservation/ergonomics violations found"
     return CheckResult("Center Button 0xe8 Bypass & Key Preservation Audit", passed, dur, msg, violations)
 
 

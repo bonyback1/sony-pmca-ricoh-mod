@@ -596,16 +596,46 @@ def check_dalvik_api10_opcodes_and_invocations(classes: List[SmaliClass]) -> Che
     violations = []
 
     OBJECT_METHODS = {"equals", "hashCode", "toString", "getClass", "wait", "notify", "notifyAll"}
+    BANNED_API_GT10_METHODS = {
+        "Landroid/view/View;->setAlpha(F)V",
+        "Landroid/view/View;->setBackground(Landroid/graphics/drawable/Drawable;)V",
+        "Landroid/widget/TextView;->setBackground(Landroid/graphics/drawable/Drawable;)V",
+        "Landroid/view/View;->setBackgroundTintList(Landroid/content/res/ColorStateList;)V",
+        "Landroid/graphics/drawable/Drawable;->setTint(I)V",
+    }
 
     for sc in classes:
         for m in sc.methods:
+            # 0. Non-native declared-synchronized (ACC_SYNCHRONIZED) causes INSTALL_FAILED_DEXOPT on Dalvik
+            if "declared-synchronized" in m.access_flags and "native" not in m.access_flags:
+                violations.append(
+                    f"Method {sc.class_name}->{m.name}:{m.line_num}: Non-native method uses 'declared-synchronized' (ACC_SYNCHRONIZED). "
+                    f"Dalvik dexopt rejects this with INSTALL_FAILED_DEXOPT; use explicit monitor-enter/monitor-exit instead."
+                )
+
+            monitor_enter_count = 0
+            monitor_exit_count = 0
             for inst in m.instructions:
+                if inst.opcode == "monitor-enter":
+                    monitor_enter_count += 1
+                elif inst.opcode == "monitor-exit":
+                    monitor_exit_count += 1
+
                 # 1. Forbidden modern ART opcodes
                 if inst.opcode in FORBIDDEN_ART_OPCODES:
                     violations.append(
                         f"Method {sc.class_name}->{m.name}:{inst.line_num}: Opcode '{inst.opcode}' is not supported "
                         f"on Dalvik API 10 (Android 2.3.7)."
                     )
+
+                # 1b. Android API > 10 methods unavailable on PMCA Gen 1 (API 10) / Gen 2 (API 16)
+                if inst.opcode.startswith("invoke-"):
+                    for banned in BANNED_API_GT10_METHODS:
+                        if banned in inst.operands:
+                            violations.append(
+                                f"Method {sc.class_name}->{m.name}:{inst.line_num}: Invocation '{banned}' requires Android API > 10 "
+                                f"and causes NoSuchMethodError on PMCA runtimes."
+                            )
 
                 # 2. Constructor <init> invocation rules
                 if "<init>" in inst.operands:
@@ -656,6 +686,13 @@ def check_dalvik_api10_opcodes_and_invocations(classes: List[SmaliClass]) -> Che
                             violations.append(
                                 f"Method {sc.class_name}->{m.name}:{inst.line_num}: 32-bit return used in method returning non-32-bit primitive '{ret_desc}'."
                             )
+
+            # 6. Check monitor-enter / monitor-exit pairing within method
+            if (monitor_enter_count > 0 and monitor_exit_count == 0) or (monitor_exit_count > 0 and monitor_enter_count == 0):
+                violations.append(
+                    f"Method {sc.class_name}->{m.name}:{m.line_num}: Unbalanced monitor synchronization "
+                    f"(monitor-enter={monitor_enter_count}, monitor-exit={monitor_exit_count})."
+                )
 
     dur = time.time() - start_time
     passed = len(violations) == 0
@@ -756,6 +793,7 @@ TYPE_PRIM64_LO = 3
 TYPE_PRIM64_HI = 4
 TYPE_NULL_CONST = 5
 TYPE_CONFLICT = 6
+TYPE_UNINIT_OBJ = 7
 
 TYPE_NAMES = {
     TYPE_UNINIT: "UNINIT",
@@ -765,6 +803,7 @@ TYPE_NAMES = {
     TYPE_PRIM64_HI: "PRIM64_HI",
     TYPE_NULL_CONST: "NULL_CONST",
     TYPE_CONFLICT: "CONFLICT",
+    TYPE_UNINIT_OBJ: "UNINIT_OBJ",
 }
 
 
@@ -828,6 +867,8 @@ def check_register_type_conflicts(classes: List[SmaliClass]) -> CheckResult:
                 merged[r] = t2
             elif t2 == TYPE_NULL_CONST and t1 in (TYPE_REF, TYPE_PRIM32):
                 merged[r] = t1
+            elif {t1, t2} == {TYPE_REF, TYPE_UNINIT_OBJ}:
+                merged[r] = TYPE_CONFLICT
             else:
                 merged[r] = TYPE_CONFLICT
         return merged
@@ -891,6 +932,10 @@ def check_register_type_conflicts(classes: List[SmaliClass]) -> CheckResult:
                         for i in range(s_idx, min(e_idx, len(m.instructions))):
                             inst_catches[i].append(cb)
 
+            # Track uninitialized object allocation site aliases per instruction (exact Dalvik <init> semantics)
+            in_uninit_ids: List[Optional[Dict[int, int]]] = [None] * len(m.instructions)
+            in_uninit_ids[0] = {}
+
             worklist = deque([0])
             in_worklist = {0}
             max_iter = 20000 + 100 * len(m.instructions)
@@ -933,13 +978,15 @@ def check_register_type_conflicts(classes: List[SmaliClass]) -> CheckResult:
                         dest_type = cur_state.get(s_idx, TYPE_PRIM32) if s_idx is not None else TYPE_PRIM32
                 elif op.startswith("const-string") or op == "const-class":
                     if regs: dest_reg = regs[0]; dest_type = TYPE_REF
-                elif op == "const/4" and re.search(r'(?:^|[,\s])0x0(?:\s*#.*)?$', inst.operands.strip()):
+                elif op in ("const/4", "const/16", "const", "const/high16") and re.search(r'(?:^|[,\s])0x0(?:\s*#.*)?$', inst.operands.strip()):
                     if regs: dest_reg = regs[0]; dest_type = TYPE_NULL_CONST
                 elif op.startswith("const-wide"):
                     if regs: dest_reg = regs[0]; dest_type = TYPE_PRIM64_LO
                 elif op.startswith("const"):
                     if regs: dest_reg = regs[0]; dest_type = TYPE_PRIM32
-                elif op in ("new-instance", "new-array"):
+                elif op == "new-instance":
+                    if regs: dest_reg = regs[0]; dest_type = TYPE_UNINIT_OBJ
+                elif op == "new-array":
                     if regs: dest_reg = regs[0]; dest_type = TYPE_REF
                 elif op in ("array-length", "instance-of"):
                     if regs: dest_reg = regs[0]; dest_type = TYPE_PRIM32
@@ -961,10 +1008,15 @@ def check_register_type_conflicts(classes: List[SmaliClass]) -> CheckResult:
                     if regs:
                         dest_reg = regs[0]
                         dest_type = TYPE_PRIM64_LO if ("-long" in op or "-double" in op) else TYPE_PRIM32
-                elif any(op.startswith(p) for p in ("add-", "sub-", "mul-", "div-", "rem-", "and-", "or-", "xor-", "shl-", "shr-", "ushr-", "cmp")):
+                elif any(op.startswith(p) for p in ("add-", "sub-", "mul-", "div-", "rem-", "and-", "or-", "xor-", "shl-", "shr-", "ushr-")):
                     if regs:
                         dest_reg = regs[0]
                         dest_type = TYPE_PRIM64_LO if ("-long" in op or "-double" in op) else TYPE_PRIM32
+                elif op.startswith("cmp"):
+                    # All Dalvik cmp* instructions (cmpl-float, cmpg-float, cmpl-double, cmpg-double, cmp-long) return 32-bit int
+                    if regs:
+                        dest_reg = regs[0]
+                        dest_type = TYPE_PRIM32
                 elif any(op.startswith(p) for p in ("neg-", "not-", "int-to-", "float-to-", "long-to-", "double-to-")):
                     if regs:
                         dest_reg = regs[0]
@@ -981,6 +1033,7 @@ def check_register_type_conflicts(classes: List[SmaliClass]) -> CheckResult:
                 in_worklist.discard(idx)
 
                 cur_in = in_states[idx]
+                cur_uids = in_uninit_ids[idx] if in_uninit_ids[idx] is not None else {}
                 if cur_in is None:
                     continue
 
@@ -990,15 +1043,23 @@ def check_register_type_conflicts(classes: List[SmaliClass]) -> CheckResult:
                         h_idx = m.labels[cb.handler]
                         if h_idx < len(m.instructions):
                             prev_h = in_states[h_idx]
+                            prev_hu = in_uninit_ids[h_idx] or {}
                             if prev_h is None:
                                 in_states[h_idx] = cur_in.copy()
+                                in_uninit_ids[h_idx] = cur_uids.copy()
                                 if h_idx not in in_worklist:
                                     worklist.append(h_idx)
                                     in_worklist.add(h_idx)
                             else:
                                 merged_h = merge_reg_states(prev_h, cur_in, total_regs)
-                                if merged_h != prev_h:
+                                merged_hu = dict(prev_hu)
+                                for rk, rv in cur_uids.items():
+                                    if merged_h.get(rk) == TYPE_UNINIT_OBJ:
+                                        merged_hu[rk] = rv
+                                merged_hu = {rk: rv for rk, rv in merged_hu.items() if merged_h.get(rk) == TYPE_UNINIT_OBJ}
+                                if merged_h != prev_h or merged_hu != prev_hu:
                                     in_states[h_idx] = merged_h
+                                    in_uninit_ids[h_idx] = merged_hu
                                     if h_idx not in in_worklist:
                                         worklist.append(h_idx)
                                         in_worklist.add(h_idx)
@@ -1009,12 +1070,36 @@ def check_register_type_conflicts(classes: List[SmaliClass]) -> CheckResult:
                 dest_reg, dest_type = parse_inst_transfer(inst, cur_in)
 
                 next_state = cur_in.copy()
+                next_uids = cur_uids.copy()
+                if op == "invoke-direct" or op == "invoke-direct/range":
+                    if ";-><init>(" in inst.operands and regs:
+                        init_idx = reg_to_idx(regs[0])
+                        if init_idx is not None and next_state.get(init_idx) == TYPE_UNINIT_OBJ:
+                            alloc_id = next_uids.get(init_idx)
+                            if alloc_id is not None:
+                                for rk in [rk for rk, rv in next_uids.items() if rv == alloc_id]:
+                                    next_state[rk] = TYPE_REF
+                                    next_uids.pop(rk, None)
+                            else:
+                                next_state[init_idx] = TYPE_REF
+                                next_uids.pop(init_idx, None)
                 if dest_reg and dest_type is not None:
                     d_idx = reg_to_idx(dest_reg)
                     if d_idx is not None:
                         next_state[d_idx] = dest_type
+                        if op == "new-instance":
+                            next_uids[d_idx] = idx
+                        elif op.startswith("move-object") and len(regs) >= 2 and dest_type == TYPE_UNINIT_OBJ:
+                            src_idx = reg_to_idx(regs[1])
+                            if src_idx is not None and src_idx in cur_uids:
+                                next_uids[d_idx] = cur_uids[src_idx]
+                            else:
+                                next_uids.pop(d_idx, None)
+                        else:
+                            next_uids.pop(d_idx, None)
                         if dest_type == TYPE_PRIM64_LO and d_idx + 1 < total_regs:
                             next_state[d_idx + 1] = TYPE_PRIM64_HI
+                            next_uids.pop(d_idx + 1, None)
 
                 successors = []
                 is_uncond = op in ("goto", "goto/16", "goto/32") or op.startswith("return") or op == "throw"
@@ -1031,15 +1116,23 @@ def check_register_type_conflicts(classes: List[SmaliClass]) -> CheckResult:
 
                 for succ in successors:
                     prev_s = in_states[succ]
+                    prev_su = in_uninit_ids[succ] or {}
                     if prev_s is None:
                         in_states[succ] = next_state.copy()
+                        in_uninit_ids[succ] = next_uids.copy()
                         if succ not in in_worklist:
                             worklist.append(succ)
                             in_worklist.add(succ)
                     else:
                         merged_s = merge_reg_states(prev_s, next_state, total_regs)
-                        if merged_s != prev_s:
+                        merged_su = dict(prev_su)
+                        for rk, rv in next_uids.items():
+                            if merged_s.get(rk) == TYPE_UNINIT_OBJ:
+                                merged_su[rk] = rv
+                        merged_su = {rk: rv for rk, rv in merged_su.items() if merged_s.get(rk) == TYPE_UNINIT_OBJ}
+                        if merged_s != prev_s or merged_su != prev_su:
                             in_states[succ] = merged_s
+                            in_uninit_ids[succ] = merged_su
                             if succ not in in_worklist:
                                 worklist.append(succ)
                                 in_worklist.add(succ)
@@ -1058,8 +1151,36 @@ def check_register_type_conflicts(classes: List[SmaliClass]) -> CheckResult:
 
                 if op.startswith("invoke-"):
                     read_regs = list(regs)
-                    if not op.startswith("invoke-static") and regs:
+                    is_static_inv = op.startswith("invoke-static")
+                    is_init_inv = op in ("invoke-direct", "invoke-direct/range") and ";-><init>(" in inst.operands
+                    if not is_static_inv and regs:
                         ref_expected_regs.append(regs[0])
+                    # Verify argument register types against JVM parameter descriptor
+                    desc_m = re.search(r'\(([^\)]*)\)', inst.operands)
+                    if desc_m:
+                        arg_pos = 0 if is_static_inv else 1
+                        for pt in parse_param_descriptors(desc_m.group(1)):
+                            if arg_pos >= len(regs):
+                                break
+                            a_reg = regs[arg_pos]
+                            if pt.startswith("L") or pt.startswith("["):
+                                ref_expected_regs.append(a_reg)
+                                arg_pos += 1
+                            elif pt in ("J", "D"):
+                                prim_expected_regs.append(a_reg)
+                                arg_pos += 2
+                            else:
+                                prim_expected_regs.append(a_reg)
+                                arg_pos += 1
+                    # Check uninitialized object usage (only <init> via invoke-direct is allowed on TYPE_UNINIT_OBJ)
+                    for r_i, r in enumerate(regs):
+                        r_idx = reg_to_idx(r)
+                        if r_idx is not None and cur_state.get(r_idx) == TYPE_UNINIT_OBJ:
+                            if not (is_init_inv and r_i == 0):
+                                violations.append(
+                                    f"Method {sc.class_name}->{m.name}:{inst.line_num}: Instruction '{op}' passes uninitialized object "
+                                    f"in {r} (new-instance without <init>). Dalvik verifier rejects uninitialized object use."
+                                )
                 elif op in ("move-result-object", "move-result-wide", "move-exception") or op.startswith("move-result"):
                     pass
                 elif op.startswith("move-object"):
@@ -1189,6 +1310,11 @@ def check_register_type_conflicts(classes: List[SmaliClass]) -> CheckResult:
                                 f"Method {sc.class_name}->{m.name}:{inst.line_num}: Instruction '{op}' expects object reference "
                                 f"in {r}, but register holds primitive type ({TYPE_NAMES[t]})."
                             )
+                        elif t == TYPE_UNINIT_OBJ and not (op in ("invoke-direct", "invoke-direct/range") and ";-><init>(" in inst.operands and regs and r == regs[0]) and op != "move-object" and not op.startswith("move-object/"):
+                            violations.append(
+                                f"Method {sc.class_name}->{m.name}:{inst.line_num}: Instruction '{op}' uses uninitialized object "
+                                f"in {r} (new-instance without <init>)."
+                            )
 
                 # 4. Check primitive-expected registers
                 for r in prim_expected_regs:
@@ -1211,9 +1337,14 @@ def check_register_type_conflicts(classes: List[SmaliClass]) -> CheckResult:
 # Tier 1 Master Runner API
 # ---------------------------------------------------------------------------
 
-def run_tier1_tests(smali_dir: Optional[str] = None, apk_path: Optional[str] = None, verbose: bool = False) -> TierResult:
+def run_tier1_tests(
+    smali_dir: Optional[str] = None,
+    apk_path: Optional[str] = None,
+    verbose: bool = False,
+    target_smali_files: Optional[List[str]] = None
+) -> TierResult:
     """
-    Executes Tier 1 Dalvik verification checks against the target directory.
+    Executes Tier 1 Dalvik verification checks against the target directory (or explicit patched smali files).
     Returns TierResult with individual CheckResult objects.
     """
     start_time = time.time()
@@ -1234,7 +1365,13 @@ def run_tier1_tests(smali_dir: Optional[str] = None, apk_path: Optional[str] = N
                 skip_reason="No smali directory specified or found"
             )
 
-    classes = collect_smali_classes(target_dir)
+    if target_smali_files:
+        classes = []
+        for fp in target_smali_files:
+            if os.path.exists(fp):
+                classes.extend(collect_smali_classes(fp))
+    else:
+        classes = collect_smali_classes(target_dir)
     if not classes:
         return TierResult(
             tier_num=1,

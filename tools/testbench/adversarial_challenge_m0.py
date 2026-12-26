@@ -350,6 +350,132 @@ def main():
             True,
             "crash hazard"
         ),
+        # ----------------------------------------------------------------------
+        # CATEGORY F: REMEDIATED AUDIT BLIND SPOTS (REGRESSION TESTS)
+        # ----------------------------------------------------------------------
+        (
+            "F1: Non-native declared-synchronized method (ACC_SYNCHRONIZED)",
+            """
+.class public Lcom/challenge/SyncMethod;
+.super Ljava/lang/Object;
+
+.method public static declared-synchronized bad()V
+    .locals 0
+    return-void
+.end method
+""",
+            1,
+            True,
+            "declared-synchronized"
+        ),
+        (
+            "F2: Uninitialized new-instance object used before <init>",
+            """
+.class public Lcom/challenge/UninitObj;
+.super Ljava/lang/Object;
+
+.method public static bad()V
+    .locals 1
+    new-instance v0, Ljava/lang/StringBuilder;
+    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+    return-void
+.end method
+""",
+            1,
+            True,
+            "uninitialized object"
+        ),
+        (
+            "F3: Wrong invoke-* argument type (String passed to charAt(I)C)",
+            """
+.class public Lcom/challenge/BadInvokeArg;
+.super Ljava/lang/Object;
+
+.method public static bad()V
+    .locals 1
+    const-string v0, "abc"
+    invoke-virtual {v0, v0}, Ljava/lang/String;->charAt(I)C
+    return-void
+.end method
+""",
+            1,
+            True,
+            "expects primitive"
+        ),
+        (
+            "F4: Unbalanced monitor-enter without monitor-exit",
+            """
+.class public Lcom/challenge/UnbalancedMonitor;
+.super Ljava/lang/Object;
+
+.method public static bad(Ljava/lang/Object;)V
+    .locals 0
+    monitor-enter p0
+    return-void
+.end method
+""",
+            1,
+            True,
+            "monitor"
+        ),
+        (
+            "F5: Bogus overload setColorMode(I)V on CameraEx$ParametersModifier",
+            """
+.class public Lcom/challenge/BogusOverload;
+.super Ljava/lang/Object;
+
+.method public static bad(Lcom/sony/scalar/hardware/CameraEx$ParametersModifier;)V
+    .locals 1
+    :try_start_0
+    const/4 v0, 0x0
+    invoke-virtual {p0, v0}, Lcom/sony/scalar/hardware/CameraEx$ParametersModifier;->setColorMode(I)V
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+    return-void
+    :catch_0
+    move-exception v0
+    return-void
+.end method
+""",
+            2,
+            True,
+            "not defined"
+        ),
+        (
+            "F6: Cross-method DMA GammaTable leak (release in unrelated dead method)",
+            """
+.class public Lcom/challenge/CrossMethodLeak;
+.super Ljava/lang/Object;
+
+.method public static leak(Lcom/sony/scalar/hardware/CameraEx;)V
+    .locals 1
+    :try_start_0
+    invoke-virtual {p0}, Lcom/sony/scalar/hardware/CameraEx;->createGammaTable()Lcom/sony/scalar/hardware/CameraEx$GammaTable;
+    move-result-object v0
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+    return-void
+    :catch_0
+    move-exception v0
+    return-void
+.end method
+
+.method public static deadHelper(Lcom/sony/scalar/hardware/CameraEx$GammaTable;)V
+    .locals 0
+    :try_start_0
+    invoke-virtual {p0}, Lcom/sony/scalar/hardware/CameraEx$GammaTable;->release()V
+    :try_end_0
+    .catch Ljava/lang/Throwable; {:try_start_0 .. :try_end_0} :catch_0
+    return-void
+    :catch_0
+    move-exception p0
+    return-void
+.end method
+""",
+            2,
+            True,
+            "GammaTable.release"
+        ),
     ]
 
     total = len(test_cases)

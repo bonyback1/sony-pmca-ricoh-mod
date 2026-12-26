@@ -138,12 +138,16 @@ def check_menu_layout_safety(smali_root: str) -> CheckResult:
     if re.search(leak_pattern, content):
         violations.append("Found inverted null check 'if-nez' on mBackgroundImageView; leaking background drawable in onPause/onDestroy!")
 
-    # 2. Check pushedMenuKey P1 fixes: closeLayout() when mLastItemId null, clear mIsChangedValue before super cancel, null-guard mPreviousSelectedeffect
+    # 2. Check pushedMenuKey fixes: closeMenuLayout(null) (no zombie MenuState!), no raw closeLayout(), clear mIsChangedValue, null-guard mPreviousSelectedeffect
     pushed_menu_m = re.search(r'\.method public pushedMenuKey\(\)I[\s\S]*?\.end method', content)
     if pushed_menu_m:
         body = pushed_menu_m.group(0)
         if "invoke-virtual {v1}, Landroid/app/Activity;->finish()V" in body or "Activity;->finish()V" in body:
             violations.append("pushedMenuKey still calls Activity.finish() when mLastItemId is null; cancels to shooting screen expected!")
+        if "->closeMenuLayout(Landroid/os/Bundle;)V" not in body:
+            violations.append("pushedMenuKey() does not call closeMenuLayout(null) when mLastItemId is null (causes zombie MenuState deadlock)!")
+        if "->closeLayout()V" in body:
+            violations.append("pushedMenuKey() calls raw closeLayout() without onClosed(null) callback (causes zombie MenuState deadlock)!")
         if "->mIsChangedValue:Z" not in body:
             violations.append("pushedMenuKey() does not clear mIsChangedValue before super.pushedMenuKey(), causing double setValue() on cancel!")
         if not re.search(r'mPreviousSelectedeffect:Ljava/lang/String;\s*if-eqz v\d+, :cond_\w+', body):
@@ -271,15 +275,29 @@ def check_app_root_cleanup(smali_root: str) -> CheckResult:
     with open(app_root_path, "r", encoding="utf-8") as f:
         content = f.read()
 
-    if "Landroid/app/DAConnectionManager;->finish()V" not in content:
-        violations.append("AppRoot.finish() does not invoke DAConnectionManager.finish()")
+    finish_m = re.search(r'\.method public finish\(Lcom/sony/imaging/app/fw/AppRoot\$FINISH_TYPE;\)V[\s\S]*?\.end method', content)
+    if not finish_m:
+        violations.append("AppRoot.finish(FINISH_TYPE) not found")
+    else:
+        fb = finish_m.group(0)
+        if "ONLY_DACONNECTIONMANAGER" not in fb or "ONLY_ACTIVITY" not in fb:
+            violations.append("AppRoot.finish(FINISH_TYPE) ignores FINISH_TYPE enum branches!")
+        if "Landroid/app/DAConnectionManager;->finish()V" not in fb:
+            violations.append("AppRoot.finish() does not invoke DAConnectionManager.finish()")
 
-    if "Landroid/os/Process;->killProcess(I)V" not in content:
-        violations.append("AppRoot.onDestroy() does not invoke Process.killProcess")
+    destroy_m = re.search(r'\.method protected final onDestroy\(\)V[\s\S]*?\.end method', content)
+    if not destroy_m:
+        violations.append("AppRoot.onDestroy() not found")
+    else:
+        db = destroy_m.group(0)
+        if "sShouldKillProcessOnDestroy:Z" not in db:
+            violations.append("AppRoot.onDestroy() does not guard Process.killProcess() with sShouldKillProcessOnDestroy!")
+        if "Landroid/os/Process;->killProcess(I)V" not in db:
+            violations.append("AppRoot.onDestroy() does not invoke Process.killProcess")
 
     dur = time.time() - start_time
     passed = len(violations) == 0
-    msg = "AppRoot clean DACM disconnect and process termination verified" if passed else f"{len(violations)} lifecycle hazards found"
+    msg = "AppRoot FINISH_TYPE branching, DACM disconnect and guarded process termination verified" if passed else f"{len(violations)} lifecycle hazards found"
     return CheckResult("AppRoot Lifecycle & DACM Exit Audit", passed, dur, msg, violations)
 
 
@@ -384,6 +402,19 @@ def check_ricoh_hook_p0_hardening(smali_root: str) -> CheckResult:
                 violations.append(f"applyHook() missing split backup flag '{flag}'")
         if "sAppliedPreset:Ljava/lang/String;" not in apply_body or "sAppliedCameraHash:I" not in apply_body:
             violations.append("applyHook() missing sAppliedPreset / sAppliedCameraHash dedup cache!")
+        if ":cond_cache_clear" not in apply_body and "commit partially failed; cache cleared for retry." not in apply_body:
+            violations.append("applyHook() missing commit-failure cache guard!")
+        if "getLightBalanceForWhiteBalance()I" not in apply_body:
+            violations.append("applyHook() missing fast-path WB sync check!")
+
+    bypass_m = re.search(r'\.method public static setBypassPreview\(Z\)V[\s\S]*?\.end method', content)
+    if not bypass_m:
+        violations.append("RicohHook.setBypassPreview() not found")
+    else:
+        bp_body = bypass_m.group(0)
+        for field_ref in ("sOriginalColorMode:Ljava/lang/String;", "sOriginalContrast:I", "sOriginalDRO:Ljava/lang/String;", "sOriginalHDR:Ljava/lang/String;"):
+            if field_ref not in bp_body:
+                violations.append(f"setBypassPreview(true) does not restore '{field_ref}'")
 
     lang_m = re.search(r'\.method public static getLanguageType\(\)I[\s\S]*?\.end method', content)
     if not lang_m:

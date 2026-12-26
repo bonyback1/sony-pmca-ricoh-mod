@@ -15,39 +15,39 @@ import argparse
 REPO = "bonyback1/sony-pmca-ricoh-mod"
 API_URL = f"https://api.github.com/repos/{REPO}/releases"
 
-DEFAULT_BODY = """### Sony PMCA Ricoh Camera Mod v2.2.0 (B3.2) Released
+DEFAULT_BODY = """### Sony PMCA Ricoh Camera Mod v2.3.0 (B3.3) Released
 
-This release introduces **Instant C2 / Delete Hold-to-Compare (Before/After)** across both the live shooting viewfinder and the live preset menu, allowing photographers to compare the original un-filtered scene against any active Ricoh film profile in real time!
+This release delivers **Linear-Light Color Calibration** (with `GR3-HiBW Plady.cube` decomposition and corrected Sony CC polarity), **Smali Hook & Menu Deadlock Hardening**, **JAR-Spec Compliant Signing**, and **Expanded Adversarial / Stress CI Verification** (**29/29 5-Tier checks PASS**)!
 
-#### 🌟 Key Highlights & Features
-- **Instant Hold-to-Compare Original Scene (`RicohHook.setBypassPreview` / `handleShootingCompareKey` / `handleMenuCompareKey`)**:
-  - Added press-and-hold **C2 / Delete** key handlers (`onDeleteKeyPushed` / `onDeleteKeyReleased` / `onCustom2KeyPushed` / `onCustom2KeyReleased`) to both shooting view (`PictureEffectPlusS1OffEEStateKeyHandler.smali`) and the live preset menu (`PictureEffectPlusOptionMenuLayout.smali`).
-  - Temporarily bypasses Ricoh ISP LUT, matrix, and WB shift registers while held, letting you compare the original un-filtered viewfinder feed against the active Ricoh film preset in real time.
-- **Tri-Lingual Floating Compare Badge (`PictureEffectPlusStableLayout.smali`)**:
-  - Injected `attachCompareBadge()` / `detachCompareBadge()` into `StableLayout` lifecycle (`createView()` / `detachView()`), displaying a high-contrast centered translucent badge in shooting view and updating the preset title inside the live menu.
-- **Fail-Safe Filter Restoration**:
-  - Hooked `pushedS1Key()` (half-press shutter), `StableLayout.onPause()`, and `OptionMenuLayout.onPause()` to invoke `RicohHook.ensureFilterRestored()`, guaranteeing the active Ricoh preset is immediately re-applied if you half-press the shutter, exit the menu, or switch modes while holding C2.
-- **Tier 5 Bytecode Integrity Auditor Expansion**:
-  - Updated `tools/testbench/test_patched_apk.py` to audit `PictureEffectPlusStableLayout.smali` badge lifecycle hooks, `OptionMenuLayout` & `S1OffEEStateKeyHandler` C2/Delete compare handlers, `pushedS1Key()` restore guard, and `RicohHook` bypass/compare methods (**29/29 PASS**).
-- **Inherited Core Capabilities**:
-  - Live Viewfinder Preview Menu (`setupLivePreviewMenu`) with real-time EVF/LCD film simulation preview.
-  - Fast-path HAL/DMA deduplication, split style backup flags, `Locale` caching, and `AppLog` trace silencing.
-  - Full user camera state isolation & faithful restoration (`ColorMode`, `Contrast`, `Saturation`, `Sharpness`, `DRO`, `HDR`, `LB`/`CC`).
-  - Drive mode native preservation (`setSADriveMode()` no-op) & RAW mode lock elimination (`RAW + JPEG` and pure `RAW`).
-  - BIONZ X ISP hardware state sanitization & zero B&W lock.
-  - Universal PMCA cross-generation compatibility (A7, A6000, A6300, A6500, A7M2, A7R2, RX100 series).
+#### Key Highlights & Features
+- **Linear-Light ISP Simulator & Recalibrated Film Profiles**:
+  - Updated `tools/color_bench/core/isp_simulator.py` to the physical linear-light pipeline (`srgb_to_linear` -> pre-ISP WB shift -> linear 3x3 matrix -> `linear_to_srgb` -> 1024-point `ExtendedGammaTable`) and corrected Sony CC polarity (`CC > 0` = Magenta, `CC < 0` = Green).
+  - Recalibrated **Positive Film** (`[960, 168, -104, -14, 1026, 12, 0, 164, 860]`, `LB=0, CC=0`), **Negative Film** (`[967, -111, 168, 116, 700, 208, 0, 243, 781]`, `LB=0, CC=0`), **High Contrast B&W** (decomposed directly from `GR3-HiBW Plady.cube`, `[383, 213, 428]` per row), and **Leica Steve McCurry Kodachrome** (`[1166, -97, -45, -27, 1079, -28, -65, -55, 1144]`, `LB=2, CC=-1`).
+  - Regenerated DPReview GR III reference data and all 5 color benchmark PNG reports.
+- **Smali Hook Hardening & Faithful Before/After Compare**:
+  - Added `RicohHook.invalidateApplyCache()`, `isFilterAvailable(String, boolean)`, and `isSceneFactorUnavailable(String, boolean)` for clean controller delegation (preserving native behavior when Ricoh presets are inactive).
+  - Updated Hold-to-Compare (`DELETE 0x253` on A6300/A6000; `CUSTOM2 0x26f` on A6500/A7II) to temporarily restore backed-up Creative Style, Tone, DRO, and HDR without clearing backup flags, and delegate back to `super` when Ricoh presets are inactive.
+  - Added fast-path WB drift guard verifying live `LB`/`CC` shift values against expected preset shifts when WB is changed inside the app menu.
+- **Strict Patch Pipeline, Signing & Deployment Hardening**:
+  - Fixed zombie `MenuState` deadlock in `PictureEffectPlusOptionMenuLayout.pushedMenuKey()` via `closeMenuLayout(null)`, made `resetHook()` injection register-agnostic, added register collision checks in `KeyConverter.smali`, respected `AppRoot$FINISH_TYPE` with guarded `onDestroy()`, and enabled strict `record_patch_status` checks across all Smali targets in `tools/patch_apk.py`.
+  - Updated `tools/sign_apk.py` to wrap `MANIFEST.MF` / `CERT.SF` header lines to <= 72 UTF-8 bytes per JAR specification, skip directory entries, and persist generated signing keys at `tools/debug.pem` for upgrade-compatible signatures.
+  - Hardened `tools/update_menu_data.py` with fail-fast errors and `ET.fromstring()` XML well-formedness validation.
+  - Hardened `scripts/install.sh` with dynamic relay port fallback (`15555` -> ephemeral port), clean `adb disconnect` and temp file cleanup, and resilient `install` error handling.
+- **CI & Automated Testbench Hardening**:
+  - Upgraded `.github/workflows/ci.yml` to run Tier 1-3 tests, synthetic fixtures, adversarial challenge (18/18 rejected), and Tier 3/4 stress tests (4,096 regex permutations + real crypto verification).
+  - Verified end-to-end against official A6300 and A6000 `PictureEffect+` base APKs (**29/29 5-Tier checks PASS**).
 
-#### 📦 Attachments
+#### Attachments
 - `PictureEffectPlus_Ricoh.apk`: Production signed release APK (Pure V1 JAR signature + 4-byte ZipAlign).
 - `Ricoh_Camera.apk`: Exact mirror of the production APK.
 
-#### 🚀 Installation
+#### Installation
 ```bash
 ./scripts/install.sh <CAMERA_IP> PictureEffectPlus_Ricoh.apk
 ```
 """
 
-def publish_release(token, tag="v2.2.0", apk_path="PictureEffectPlus_Ricoh.apk", title=None, body=None):
+def publish_release(token, tag="v2.3.0", apk_path="PictureEffectPlus_Ricoh.apk", title=None, body=None):
     if not os.path.exists(apk_path):
         raise FileNotFoundError(f"APK not found: {apk_path}")
 
@@ -57,7 +57,7 @@ def publish_release(token, tag="v2.2.0", apk_path="PictureEffectPlus_Ricoh.apk",
         "User-Agent": "Sony-PMCA-Publisher"
     }
 
-    title = title or f"{tag} (B3.2) - Instant C2/Delete Hold-to-Compare (Before/After) & Fail-Safe Restore"
+    title = title or f"{tag} (B3.3) - Linear-Light Color Calibration, Hook/Menu Hardening & Stress-Tested CI"
     body = body or DEFAULT_BODY
 
     # 1. Check if release already exists for this tag
@@ -109,7 +109,7 @@ def publish_release(token, tag="v2.2.0", apk_path="PictureEffectPlus_Ricoh.apk",
     try:
         with urllib.request.urlopen(req) as resp:
             asset_info = json.loads(resp.read().decode('utf-8'))
-            print(f"🎉 SUCCESS! Asset uploaded successfully!")
+            print(f"SUCCESS! Asset uploaded successfully!")
             print(f"Download URL: {asset_info['browser_download_url']}")
     except urllib.error.HTTPError as e:
         err_msg = e.read().decode('utf-8')
@@ -123,7 +123,7 @@ def publish_release(token, tag="v2.2.0", apk_path="PictureEffectPlus_Ricoh.apk",
 def main():
     parser = argparse.ArgumentParser(description="Publish Release to GitHub")
     parser.add_argument('-t', '--token', default=os.environ.get('GITHUB_TOKEN'), help="GitHub Personal Access Token")
-    parser.add_argument('--tag', default="v2.2.0", help="Release tag (default: v2.2.0)")
+    parser.add_argument('--tag', default="v2.3.0", help="Release tag (default: v2.3.0)")
     parser.add_argument('--apk', default="PictureEffectPlus_Ricoh.apk", help="Path to APK binary")
     args = parser.parse_args()
 
